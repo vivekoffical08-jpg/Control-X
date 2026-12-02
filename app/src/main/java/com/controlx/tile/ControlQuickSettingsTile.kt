@@ -1,11 +1,11 @@
 package com.controlx.tile
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import com.controlx.MainActivity
-import com.controlx.overlay.OverlayControllerService
+import com.controlx.assistant.AssistTriggerActivity
 
 class ControlQuickSettingsTile : TileService() {
     override fun onStartListening() {
@@ -20,14 +20,14 @@ class ControlQuickSettingsTile : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val permissions = com.controlx.platform.PermissionRepository(this).snapshot()
-        if (permissions.overlayGranted && permissions.microphoneGranted) {
-            OverlayControllerService.start(this)
+        val launchIntent = Intent(this, AssistTriggerActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startActivityAndCollapse(
+                PendingIntent.getActivity(this, 0, launchIntent, PendingIntent.FLAG_IMMUTABLE),
+            )
         } else {
-            val launchIntent = Intent(this, MainActivity::class.java).apply {
-                action = MainActivity.ACTION_LAUNCH_OVERLAY
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            @Suppress("DEPRECATION")
             startActivityAndCollapse(launchIntent)
         }
     }

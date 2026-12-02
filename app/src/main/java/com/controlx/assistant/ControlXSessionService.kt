@@ -1,10 +1,7 @@
 package com.controlx.assistant
 
-import android.app.assist.AssistContent
-import android.app.assist.AssistStructure
 import android.content.Intent
 import android.os.Bundle
-import android.os.SystemClock
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
 import com.controlx.MainActivity
@@ -19,11 +16,9 @@ class ControlXSessionService : VoiceInteractionSessionService() {
 class ControlXVoiceSession(context: android.content.Context) :
     VoiceInteractionSession(context) {
 
-    private var lastLaunchElapsedMs: Long = 0L
-
-    override fun onHandleAssist(data: Bundle?, structure: AssistStructure?, content: AssistContent?) {
-        super.onHandleAssist(data, structure, content)
-        launchAssistant()
+    override fun onPrepareShow(args: Bundle?, showFlags: Int) {
+        super.onPrepareShow(args, showFlags)
+        setUiEnabled(false)
     }
 
     override fun onShow(args: Bundle?, flags: Int) {
@@ -31,19 +26,7 @@ class ControlXVoiceSession(context: android.content.Context) :
         launchAssistant()
     }
 
-    override fun onHide() {
-        super.onHide()
-        lastLaunchElapsedMs = 0L
-    }
-
     private fun launchAssistant() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastLaunchElapsedMs < LAUNCH_DEBOUNCE_MS) {
-            hide()
-            return
-        }
-        lastLaunchElapsedMs = now
-
         val permissions = PermissionRepository(context).snapshot()
         val launchedDirectly = if (permissions.microphoneGranted && permissions.overlayGranted) {
             runCatching {
@@ -64,9 +47,5 @@ class ControlXVoiceSession(context: android.content.Context) :
             }
         }
         hide()
-    }
-
-    private companion object {
-        private const val LAUNCH_DEBOUNCE_MS = 600L
     }
 }

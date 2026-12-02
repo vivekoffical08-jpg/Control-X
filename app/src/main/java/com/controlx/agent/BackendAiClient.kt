@@ -81,6 +81,8 @@ class BackendAiClient(
         command: String,
         installedApps: List<CatalogApp>,
         capabilities: DeviceCapabilities,
+        previousQuestion: String? = null,
+        previousAnswer: String? = null,
     ): DynamicIntentPlan = withContext(Dispatchers.IO) {
         val api = commandApiClient
             ?: throw IllegalStateException("Backend client is unavailable.")
@@ -94,6 +96,8 @@ class BackendAiClient(
                 mapOf(
                     "deviceId" to deviceId,
                     "command" to command,
+                    "previousQuestion" to previousQuestion,
+                    "previousAnswer" to previousAnswer,
                     "capabilities" to capabilities,
                     "installedApps" to installedApps.filter { it.launchable }.take(150).map { app ->
                         mapOf("packageName" to app.packageName, "label" to app.label)

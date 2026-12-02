@@ -7,7 +7,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
-class VoiceInputManager(context: Context) {
+class VoiceInputManager(context: Context, private val onDeviceOnly: Boolean = false) {
     private val appContext = context.applicationContext
     private var recognizer: SpeechRecognizer? = null
     private var partialCallback: (String) -> Unit = {}
@@ -17,9 +17,14 @@ class VoiceInputManager(context: Context) {
         SpeechRecognizer.isRecognitionAvailable(appContext)
 
     private fun ensureRecognizer(): SpeechRecognizer? {
-        if (!isAvailable()) return null
+        if (!onDeviceOnly && !isAvailable()) return null
         recognizer?.let { return it }
-        val created = SpeechRecognizer.createSpeechRecognizer(appContext)
+        val created = if (onDeviceOnly) {
+            if (android.os.Build.VERSION.SDK_INT < 31 ||
+                !SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+            ) return null
+            SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+        } else SpeechRecognizer.createSpeechRecognizer(appContext)
         created.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
@@ -28,18 +33,23 @@ class VoiceInputManager(context: Context) {
             override fun onEndOfSpeech() = Unit
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (recognizer !== created) return
                 partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                     ?.let { text -> partialCallback(text) }
             }
 
             override fun onResults(results: Bundle?) {
-                results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                if (recognizer !== created) return
+                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
-                    ?.let { text -> finalCallback(text) }
+                if (text.isNullOrBlank()) errorCallback(SpeechRecognizer.ERROR_NO_MATCH)
+                else finalCallback(text)
             }
 
-            override fun onError(error: Int) = errorCallback(error)
+            override fun onError(error: Int) {
+                if (recognizer === created) errorCallback(error)
+            }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
         recognizer = created
@@ -73,14 +83,14 @@ class VoiceInputManager(context: Context) {
     }
 
     fun stopListening() {
-        recognizer?.stopListening()
+        destroy()
     }
 
     fun destroy() {
-        recognizer?.destroy()
-        recognizer = null
         partialCallback = {}
         finalCallback = {}
         errorCallback = {}
+        recognizer?.destroy()
+        recognizer = null
     }
 }

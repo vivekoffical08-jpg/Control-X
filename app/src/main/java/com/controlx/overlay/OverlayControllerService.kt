@@ -160,7 +160,7 @@ class OverlayControllerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun showOverlay() {
-        controller?.hide()
+        controller?.destroy()
         val next = OverlayController(applicationContext).apply {
             onOverlayVisibilityChanged = { visible ->
                 overlayVisible = visible
@@ -169,6 +169,8 @@ class OverlayControllerService : Service() {
         }
         controller = next
         if (!next.show()) {
+            next.destroy()
+            controller = null
             overlayVisible = false
             floatingTrigger?.setSuppressed(PaymentSafeModeMonitor.shared.isActive)
         }

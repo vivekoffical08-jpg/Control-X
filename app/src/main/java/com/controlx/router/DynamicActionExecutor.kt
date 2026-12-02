@@ -13,8 +13,9 @@ import com.controlx.security.SensitiveActionPolicy
 sealed interface DynamicExecutionResult {
     data class Executed(
         val message: String,
-        val keepVisibleLonger: Boolean = false,
     ) : DynamicExecutionResult
+
+    data class Answer(val text: String) : DynamicExecutionResult
 
     data class NeedsScreenAgent(
         val goal: String,
@@ -170,7 +171,7 @@ class DynamicActionExecutor(
             DynamicIntentType.ANSWER_TEXT -> {
                 val answer = plan.answerText?.trim()?.takeIf { it.isNotEmpty() }
                     ?: plan.thought.trim().ifEmpty { "Done." }
-                DynamicExecutionResult.Executed(answer, keepVisibleLonger = true)
+                DynamicExecutionResult.Answer(answer)
             }
             DynamicIntentType.NEEDS_SCREEN_AGENT ->
                 DynamicExecutionResult.NeedsScreenAgent(

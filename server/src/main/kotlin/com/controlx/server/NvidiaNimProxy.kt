@@ -28,6 +28,8 @@ data class IntentInterpretRequest(
     val command: String,
     val capabilities: DeviceCapabilitiesPayload = DeviceCapabilitiesPayload(),
     val installedApps: List<InstalledAppSummary> = emptyList(),
+    val previousQuestion: String? = null,
+    val previousAnswer: String? = null,
 )
 
 data class InterpretedIntentResponse(
@@ -148,12 +150,15 @@ class NvidiaNimProxy(
             - Use DIAL_CONTACT for calling; use DRAFT_SMS for SMS/text message outside WhatsApp.
             - Use OPEN_SETTINGS with settingsTarget in (wifi, bluetooth, display, hotspot, dnd, notifications, accessibility).
             - Use ANSWER_TEXT for general knowledge, math, chat, or Q&A that needs no phone action.
+            - Use previousQuestion and previousAnswer only as context for follow-up questions answered with ANSWER_TEXT. Never infer or execute device actions from prior turns.
             - Use NEEDS_SCREEN_AGENT ONLY if the task genuinely requires clicking/typing/scrolling inside an app's UI beyond deep links (set appPackage/appName if opening an app first + clear agentGoal).
             - Use BLOCKED immediately for passwords, PINs, OTPs, CVVs, banking, UPI payments, transfers, purchases, or wiping data.
         """.trimIndent()
         val userPayload = gson.toJson(
             JsonObject().apply {
                 addProperty("command", request.command)
+                addProperty("previousQuestion", request.previousQuestion?.take(500))
+                addProperty("previousAnswer", request.previousAnswer?.take(1500))
                 add("capabilities", gson.toJsonTree(request.capabilities))
                 add("installedApps", appsJson)
             },

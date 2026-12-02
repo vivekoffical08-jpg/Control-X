@@ -48,6 +48,7 @@ class AssistantOverlayManager(
 
     var onDismissRequested: (() -> Unit)? = null
     var onTranscriptSubmit: ((String) -> Unit)? = null
+    var onListenRequested: (() -> Unit)? = null
     var onEmergencyAbort: (() -> Unit)? = null
     var onAgentActionApproval: ((Boolean) -> Unit)? = null
 
@@ -74,6 +75,7 @@ class AssistantOverlayManager(
         val transcript = TextView(appContext).apply {
             setTextColor(Color.WHITE)
             textSize = 16f
+            movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
             setLineSpacing(0f, 1.25f)
             text = "Listening..."
         }
@@ -102,6 +104,11 @@ class AssistantOverlayManager(
             textSize = 15f
             setTextColor(Color.WHITE)
             setOnClickListener { toggleKeyboard() }
+        }
+        val microphoneButton = Button(appContext).apply {
+            text = "🎙"
+            contentDescription = "Listen again"
+            setOnClickListener { onListenRequested?.invoke() }
         }
         val abortButton = Button(appContext).apply {
             text = "STOP"
@@ -173,6 +180,9 @@ class AssistantOverlayManager(
                 ).apply { setMargins(0, dp(12), 0, dp(10)) },
             )
             addView(input)
+            addView(microphoneButton, LinearLayout.LayoutParams(dp(56), dp(48)).apply {
+                gravity = Gravity.END
+            })
             addView(confirmation)
             setOnClickListener { onEmergencyAbort?.invoke() }
         }

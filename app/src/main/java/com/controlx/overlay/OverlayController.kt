@@ -2,6 +2,9 @@ package com.controlx.overlay
 
 import android.content.Context
 import android.provider.Settings
+import android.speech.SpeechRecognizer
+import android.text.format.DateFormat
+import java.util.Date
 import com.controlx.accessibility.ControlAccessibilityService
 import com.controlx.agent.BackendAiClient
 import com.controlx.agent.DeviceCapabilities
@@ -20,6 +23,7 @@ import com.controlx.security.ExecutionGuard
 import com.controlx.security.PaymentSafeModeMonitor
 import com.controlx.security.SensitiveActionDecision
 import com.controlx.security.SensitiveActionPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,16 +51,24 @@ class OverlayController(
     private val taskRunner by lazy { UniversalTaskRunner(appContext, commandApiClient) }
     private val permissionRepository by lazy { PermissionRepository(appContext) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var listeningForCompletion = false
+    private var spokenTurn = false
+    private var speech: AssistantSpeech? = null
+    private var previousQuestion: String? = null
+    private var previousAnswer: String? = null
     private val sensitiveActionPolicy = SensitiveActionPolicy()
     private var pendingAgentConfirmation: CompletableDeferred<Boolean>? = null
     private var commandJob: Job? = null
+    private var followUpTimeout: Job? = null
 
     init {
-        manager.onDismissRequested = { dismiss() }
+        manager.onDismissRequested = { hide() }
         manager.onEmergencyAbort = { emergencyAbort() }
         manager.onTranscriptSubmit = { command ->
             submitCommand(command)
+        }
+        manager.onListenRequested = {
+            cancelInteraction()
+            startListening()
         }
         manager.onAgentActionApproval = { approved ->
             pendingAgentConfirmation?.complete(approved)
@@ -64,7 +76,10 @@ class OverlayController(
 
         scope.launch {
             executionGuard.stopped.collectLatest { stopped ->
-                if (stopped) dismissImmediate()
+                if (stopped) {
+                    cancelInteraction()
+                    dismissImmediate()
+                }
             }
         }
         scope.launch {
@@ -86,44 +101,60 @@ class OverlayController(
     }
 
     fun hide() {
+        cancelInteraction()
         dismiss()
     }
 
     fun emergencyAbort() {
         executionGuard.stop()
+        cancelInteraction()
         dismissImmediate()
     }
 
     fun destroy() {
-        listeningForCompletion = false
-        voiceInput.destroy()
+        cancelInteraction()
+        speech?.close()
+        speech = null
         manager.hide()
         onOverlayVisibilityChanged?.invoke(false)
         scope.cancel()
     }
 
-    private fun startListening() {
-        listeningForCompletion = true
+    private fun startListening(previousAnswer: String? = null) {
+        if (PaymentSafeModeMonitor.shared.isActive) {
+            pauseForPayment()
+            return
+        }
         manager.setState(OverlayState.LISTENING)
-        manager.updateTranscript("Listening...", 0)
+        manager.updateTranscript(previousAnswer ?: "Listening...", 0)
+        if (previousAnswer != null) {
+            followUpTimeout = scope.launch {
+                delay(8_000)
+                voiceInput.stopListening()
+                manager.setState(OverlayState.IDLE)
+            }
+        }
         voiceInput.startListening(
             onPartial = { text ->
                 scope.launch(Dispatchers.Main.immediate) {
-                    manager.updateTranscript(text, 35)
+                    if (previousAnswer == null) manager.updateTranscript(text, 35)
                 }
             },
             onFinal = { text ->
                 scope.launch(Dispatchers.Main.immediate) {
                     manager.updateTranscript(text, 35)
-                    submitCommand(text)
+                    submitCommand(text, fromVoice = true)
                 }
             },
             onError = { error ->
                 scope.launch(Dispatchers.Main.immediate) {
-                    listeningForCompletion = false
-                    manager.setState(OverlayState.PARSING)
+                    followUpTimeout?.cancel()
+                    manager.setState(OverlayState.IDLE)
+                    if (previousAnswer != null &&
+                        (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    ) return@launch
                     manager.updateTranscript(
-                        "Speech recognition unavailable (code $error).",
+                        "Speech recognition failed (code $error). Type a command with the keyboard button.",
                         0,
                     )
                 }
@@ -131,12 +162,17 @@ class OverlayController(
         )
     }
 
-    private fun submitCommand(command: String) {
+    private fun submitCommand(command: String, fromVoice: Boolean = false) {
         if (PaymentSafeModeMonitor.shared.isActive) {
             pauseForPayment()
             return
         }
-        commandJob?.cancel()
+        cancelInteraction()
+        spokenTurn = fromVoice
+        if (command.trim().trimEnd('.', '!').lowercase() in setOf("stop listening", "goodbye", "dismiss assistant")) {
+            hide()
+            return
+        }
         commandJob = scope.launch { processCommand(command) }
     }
 
@@ -147,20 +183,30 @@ class OverlayController(
         }
         when (val sensitive = sensitiveActionPolicy.evaluate(command)) {
             is SensitiveActionDecision.Blocked -> {
-                listeningForCompletion = false
-                voiceInput.stopListening()
                 manager.setState(OverlayState.PARSING)
                 manager.updateTranscript("✕ ${sensitive.reason}", 0)
                 return
             }
             SensitiveActionDecision.Allowed -> Unit
         }
-        listeningForCompletion = false
-        voiceInput.stopListening()
         manager.setState(OverlayState.PARSING)
         manager.updateTranscript("Processing: $command", 0)
 
         val started = System.nanoTime()
+        val offlineAnswer = when (command.trim().trimEnd('?').lowercase()) {
+            "what can you do", "help me use control x" ->
+                "I can open apps, set timers, tell you the time, and draft messages. Try saying open camera or set a timer for five minutes."
+            "what time is it", "what's the time", "tell me the time", "current time" ->
+                "It's ${DateFormat.getTimeFormat(appContext).format(Date())}."
+            "what's the date", "what is today's date", "today's date" ->
+                "Today is ${DateFormat.getLongDateFormat(appContext).format(Date())}."
+            "what day is it" -> "It's ${DateFormat.format("EEEE", Date())}."
+            else -> null
+        }
+        if (offlineAnswer != null) {
+            reply(offlineAnswer, 0)
+            return
+        }
         val result = withContext(Dispatchers.Default) {
             router.route(command)
         }
@@ -220,22 +266,30 @@ class OverlayController(
                         accessibilityEnabled = ControlAccessibilityService.isActive(),
                         deviceAdminActive = perms.deviceAdminActive,
                     ),
+                    previousQuestion = previousQuestion,
+                    previousAnswer = previousAnswer,
                 )
             }
         }
 
         val elapsed = (System.nanoTime() - startedNs) / 1_000_000
         if (interpreted.isFailure) {
+            (interpreted.exceptionOrNull() as? CancellationException)?.let { throw it }
             val message = interpreted.exceptionOrNull()?.message ?: "Backend AI request failed."
             manager.updateTranscript("✕ $message", elapsed)
             return
         }
 
         when (val outcome = dynamicExecutor.execute(interpreted.getOrThrow(), command)) {
+            is DynamicExecutionResult.Answer -> {
+                previousQuestion = command.take(500)
+                previousAnswer = outcome.text.take(1500)
+                reply(outcome.text, elapsed)
+            }
             is DynamicExecutionResult.Executed -> {
                 manager.setState(OverlayState.EXECUTING)
                 manager.updateTranscript("✓ ${outcome.message}", elapsed)
-                delay(if (outcome.keepVisibleLonger) 4000 else 800)
+                delay(800)
                 dismiss()
             }
             is DynamicExecutionResult.NeedsScreenAgent -> {
@@ -261,6 +315,16 @@ class OverlayController(
                 manager.updateTranscript("✕ ${outcome.reason}", elapsed)
             }
         }
+    }
+
+    private fun reply(text: String, elapsed: Long) {
+        manager.setState(OverlayState.IDLE)
+        manager.updateTranscript(text, elapsed)
+        val output = speech ?: AssistantSpeech(appContext).also { speech = it }
+        val followUp: (() -> Unit)? = if (spokenTurn) {
+            { startListening(previousAnswer = text) }
+        } else null
+        output.speak(text, followUp)
     }
 
     private suspend fun runYouTubeSelectionIfAccessible(command: String, elapsed: Long) {
@@ -315,24 +379,29 @@ class OverlayController(
     }
 
     private fun dismiss() {
-        listeningForCompletion = false
-        voiceInput.stopListening()
-        manager.hide()
-        onOverlayVisibilityChanged?.invoke(false)
+        dismissImmediate()
         executionGuard.reset()
     }
 
     private fun dismissImmediate() {
-        listeningForCompletion = false
-        voiceInput.stopListening()
+        previousQuestion = null
+        previousAnswer = null
         manager.hide()
         onOverlayVisibilityChanged?.invoke(false)
     }
 
+    private fun cancelInteraction() {
+        commandJob?.cancel()
+        followUpTimeout?.cancel()
+        followUpTimeout = null
+        pendingAgentConfirmation?.complete(false)
+        voiceInput.stopListening()
+        speech?.stop()
+    }
+
     private fun pauseForPayment() {
         executionGuard.stop()
-        commandJob?.cancel()
-        pendingAgentConfirmation?.complete(false)
+        cancelInteraction()
         dismissImmediate()
     }
 

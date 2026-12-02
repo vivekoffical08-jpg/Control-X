@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +76,21 @@ class MainActivity : ComponentActivity() {
             contactsGranted = false,
         ),
     )
+    private val wakeWindow by lazy { com.controlx.input.WakePhraseWindow(this) }
+    private var wakeStatus by mutableStateOf("")
+    private var wakeActive by mutableStateOf(false)
+
+    private fun stopWakeWindow() {
+        wakeWindow.stop()
+        wakeActive = false
+        wakeStatus = ""
+    }
+
+    override fun onPause() {
+        stopWakeWindow()
+        super.onPause()
+    }
+
     private var overlayController: OverlayController? = null
     private val commandApiClient by lazy { CommandApiClient(this) }
     private var startupCrash by mutableStateOf(
@@ -101,7 +117,21 @@ class MainActivity : ComponentActivity() {
                             permissions = permissions,
                             startupCrash = startupCrash,
                             onPermissionsChanged = { refreshPermissions() },
+                            wakeStatus = wakeStatus,
+                            wakeActive = wakeActive,
+                            onWakeToggle = {
+                                if (wakeActive) stopWakeWindow() else {
+                                    wakeActive = true
+                                    wakeStatus = "Say Hey Control X within 60 seconds."
+                                    wakeWindow.start { matched, message ->
+                                        wakeActive = false
+                                        wakeStatus = message
+                                        if (matched) OverlayControllerService.start(this)
+                                    }
+                                }
+                            },
                             onLaunchOverlay = {
+                                stopWakeWindow()
                                 if (permissions.microphoneGranted && permissions.overlayGranted) {
                                     runCatching { OverlayControllerService.start(this) }
                                 }
@@ -187,6 +217,7 @@ class MainActivity : ComponentActivity() {
         if (intent.action != ACTION_LAUNCH_OVERLAY) return
         val snapshot = PermissionRepository(this).snapshot()
         if (snapshot.microphoneGranted && snapshot.overlayGranted) {
+            intent.action = null
             OverlayControllerService.start(this)
         }
     }
@@ -222,6 +253,9 @@ private fun PermissionDashboard(
     permissions: PermissionSnapshot,
     startupCrash: String?,
     onPermissionsChanged: () -> Unit,
+    wakeStatus: String,
+    wakeActive: Boolean,
+    onWakeToggle: () -> Unit,
     onLaunchOverlay: () -> Unit,
     onClearCrash: () -> Unit,
     onLoadServerUrl: () -> String,
@@ -241,15 +275,15 @@ private fun PermissionDashboard(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var diagnosticCommand by mutableStateOf("")
-    var diagnosticResult by mutableStateOf("Enter a Fast-Path command.")
-    var serverUrl by mutableStateOf("")
-    var backendStatus by mutableStateOf("Checking...")
-    var autoDisablePayment by mutableStateOf(true)
-    var accessibilityActionMessage by mutableStateOf<String?>(null)
-    var inventoryUploadEnabled by mutableStateOf(false)
-    var inventoryStatus by mutableStateOf("Local scan not run")
-    var floatingBubbleEnabled by mutableStateOf(false)
+    var diagnosticCommand by remember { mutableStateOf("") }
+    var diagnosticResult by remember { mutableStateOf("Enter a Fast-Path command.") }
+    var serverUrl by remember { mutableStateOf("") }
+    var backendStatus by remember { mutableStateOf("Checking...") }
+    var autoDisablePayment by remember { mutableStateOf(true) }
+    var accessibilityActionMessage by remember { mutableStateOf<String?>(null) }
+    var inventoryUploadEnabled by remember { mutableStateOf(false) }
+    var inventoryStatus by remember { mutableStateOf("Local scan not run") }
+    var floatingBubbleEnabled by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         onPermissionsChanged()
@@ -298,6 +332,11 @@ private fun PermissionDashboard(
             style = MaterialTheme.typography.bodyMedium,
             color = Color(0xFF94A3B8),
         )
+
+        Button(onClick = onWakeToggle, enabled = enabledForOverlay) {
+            Text(if (wakeActive) "Stop wake phrase" else "Listen for Hey Control X")
+        }
+        if (wakeStatus.isNotEmpty()) Text(wakeStatus)
 
         if (!startupCrash.isNullOrBlank()) {
             Card(
