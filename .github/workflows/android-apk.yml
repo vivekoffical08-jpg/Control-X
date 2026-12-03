@@ -66,16 +66,17 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub release
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+        if: (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-apk]'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           tag="v0.1.${{ github.run_number }}"
-          gh release delete "$tag" --yes 2>/dev/null || true
+          if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then exit 0; fi
           gh release create "$tag" \
             "Control-X-v0.1.${{ github.run_number }}-debug.apk" \
             "Control-X-v0.1.${{ github.run_number }}-debug.apk.sha256" \
             --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
             --title "Control X $tag" \
             --notes "Automated debug APK build from commit ${{ github.sha }}."

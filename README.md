@@ -13,7 +13,7 @@ No Android Studio or developer tools are required for users.
 1. Open the **[latest GitHub release](https://github.com/vivekoffical08-jpg/Control-X/releases/latest)**.
 2. Download the attached debug APK (`Control-X-v0.1.<build>-debug.apk`).
 3. On Android, allow installation from the browser/file manager when prompted.
-4. Open Control X and grant **Microphone** and **Overlay** (plus **Contacts** if you want call/SMS-by-name). **Accessibility stays OFF by default** so sideloaded builds do not trigger Google Pay / UPI security blocks.
+4. Open Control X and grant **Microphone** (plus **Contacts** if you want call/SMS-by-name). Overlay access is optional for the floating tools. **Accessibility stays OFF by default** so sideloaded builds do not trigger Google Pay / UPI security blocks.
 
 If Android shows **“App blocked to protect your device”**, read [INSTALL_ANDROID.md](INSTALL_ANDROID.md). This can happen for sideloaded APKs that request Accessibility, Overlay, Camera, or Microphone access. It does not mean the APK was compiled incorrectly.
 
@@ -21,16 +21,18 @@ If Android shows **“App blocked to protect your device”**, read [INSTALL_AND
 
 Control X supports multiple activation paths without requiring Accessibility:
 
-1. **Quick Settings tile (`Control X`):** pull down the notification shade, edit Quick Settings, drag **Control X** into your active tiles, and tap it anytime to open the overlay over the current app.
-2. **Ongoing Notification (`Ask Control X`):** while Control X is active, tap the notification or its **Ask Control X** action button from any screen to start listening immediately.
-3. **Floating Quick-Trigger Bubble (`CX`):** tap **BUBBLE: ON** in the dashboard to keep a draggable `CX` pill on your screen edge (single-tap launches voice over any app; long-press hides it). It uses only `SYSTEM_ALERT_WINDOW` and hides automatically during Google Pay / banking Payment Safe Mode.
-4. **Launcher Shortcut (`Ask Control X`):** long-press the Control X app icon on your home screen or pin the **Ask Control X** shortcut for 1-tap voice invocation.
-5. **Default Digital Assistant (`ACTION_ASSIST` / OEM power-hold):**
-   - Open **Control X** and grant **Microphone** and **Overlay** (Accessibility is optional).
-   - Open **Settings > Apps > Default apps > Digital assistant** (or OEM equivalent: **Assistant app**, **Default assistant**, **Assist & voice input**).
-   - Select **Control X**; once Microphone and Overlay are granted, power-hold or corner-swipe launches the overlay directly over whatever app is open.
+1. **Dashboard** — tap **Ask Control X**. Under **Personalize**, select a waveform color and choose whether to listen for follow-up questions.
+2. **Quick Settings tile** or **Ask Control X launcher shortcut** — opens the assistant activity with microphone permission.
+3. **Power-button hold** — select Control X under **Power button → Set up**, then enable the assistant gesture in phone settings if the manufacturer offers it.
+4. **Optional floating tools** — grant overlay access to use the CX bubble or an explicitly launched screen automation overlay. Before paying, **Stop floating tools** turns the bubble off, stops the overlay service and asks Control X to disable screen automation.
 
 A normal third-party app cannot directly intercept a 3–4 second power-button press. It works only when Android/OEM Settings routes the power-hold gesture to the selected digital assistant. Menu names, power-hold behavior, lock-screen behavior, and availability vary by phone; there is no guarantee on every Android OEM.
+
+### Discover actions on this phone
+
+The first time Control X runs, it builds a local catalog from Android and refreshes it when packages change. Use **Voice → Installed app actions** to look up a launchable app. Say **What can I do in Maps?** for local suggestions, or **Share hello via WhatsApp** to open the app’s text-sharing flow. Search and share support depend on the activities the app exposes.
+
+**Before a payment → Allow UPI payment drafts** is off by default. After enabling it, type **pay 25 to recipient@bank using PhonePe** with a real recipient and the exact installed app name. Control X passes a draft to the selected UPI app. Check the recipient and amount there and authorize it yourself. The payment command stays out of Control X’s backend and command history. Speech transcription, if used, follows the phone’s speech-provider settings.
 
 ### In-App Voice Actions & Automation
 

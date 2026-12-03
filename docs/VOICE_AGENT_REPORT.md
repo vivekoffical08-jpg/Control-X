@@ -2,7 +2,7 @@
 
 ## How to try it
 
-Grant microphone and overlay access, open the dashboard, and tap **Listen for Hey Control X**. Say **Hey Control X**, pause for the assistant overlay, then ask **What time is it?** After Control X speaks the answer, ask **What can you do?** or say **Stop listening**.
+Grant microphone access, open the dashboard, and tap **Listen for Hey Control X**. Say **Hey Control X**, pause for the voice screen, then ask **What time is it?** After Control X speaks the answer, ask **What can you do?** or say **Stop listening**.
 
 ## What works in the source
 
@@ -11,9 +11,17 @@ Grant microphone and overlay access, open the dashboard, and tap **Listen for He
 | Wake phrase | Uses Android on-device speech recognition while the dashboard is open. Each manually started window lasts up to 60 seconds and ends when the activity pauses, the phrase matches, or the user taps Stop. Requires Android 12 or newer and a compatible on-device recognizer. |
 | Spoken conversation | A spoken answer opens a follow-up window of up to eight seconds. A typed question can receive a spoken answer and leaves the microphone closed afterward. |
 | Offline replies | Time, date, day of the week, and a guide to supported commands are answered locally. Command transcription uses the phone's speech service. |
-| Contextual questions | The updated Android app and server pass the previous AI question and answer within the open overlay. General AI answers need a configured, reachable backend. |
+| Contextual questions | The updated Android app and server pass the previous AI question and answer within the open voice session. General AI answers need a configured, reachable backend. |
 | Voice dismissal | Say “stop listening,” “goodbye,” or “dismiss assistant” during command listening to close the overlay. |
 | Dashboard reliability | Form values and status messages survive Compose redraws. A handled assistant launch intent is consumed to prevent a repeat launch when the dashboard resumes. |
+
+## Voice screen, power button and payments
+
+Open **Voice → Ask Control X** to speak. The full-screen voice activity needs microphone permission. You can leave Android’s **Display over other apps** permission and Control X Accessibility off. Choose Tide, Iris or Ember under **Personalize** and turn automatic follow-up listening on or off.
+
+Under **Power button**, tap **Set up** to select Control X as the default digital assistant. In the phone’s settings, assign the power-button hold to the assistant if that gesture is available. The manufacturer determines which gestures and durations are offered. The Quick Settings tile and pinned shortcut also open the voice screen.
+
+Before opening a payment app, tap **Stop floating tools** if you previously enabled the bubble or screen automation. This stops the overlay service, clears the bubble preference and requests that Control X disable its own accessibility service. If a payment app flags an overlay, the dashboard also links to Android’s display-over-other-apps settings. Payment apps enforce their own checks.
 
 ## Verification and limits
 

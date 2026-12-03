@@ -197,12 +197,10 @@ class OverlayControllerService : Service() {
 
     private fun buildNotification(paymentSafeMode: Boolean): Notification {
         val accessibilityActive = ControlAccessibilityService.isActive()
-        val askIntent = PendingIntent.getForegroundService(
+        val askIntent = PendingIntent.getActivity(
             this,
             1709,
-            Intent(this, OverlayControllerService::class.java).apply {
-                action = ACTION_SHOW
-            },
+            Intent(this, com.controlx.assistant.AssistTriggerActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val settingsIntent = PendingIntent.getActivity(
@@ -219,7 +217,7 @@ class OverlayControllerService : Service() {
             accessibilityActive ->
                 "Assistant & Screen Agent active. Disable Accessibility before opening Google Pay/UPI."
             else ->
-                "Assistant ready (Accessibility OFF — Google Pay / UPI safe)."
+                "Assistant ready. Screen automation is off."
         }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)

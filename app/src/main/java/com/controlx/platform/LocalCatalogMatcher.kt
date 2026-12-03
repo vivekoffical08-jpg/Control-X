@@ -20,8 +20,8 @@ object LocalCatalogMatcher {
         val best = ranked.firstOrNull() ?: return null
         if (best.second < minimumScore) return null
         val second = ranked.getOrNull(1)
-        if (best.second < 1.0 && second != null &&
-            best.second - second.second < ambiguityMargin
+        if (second != null &&
+            (best.second == second.second || best.second < 1.0 && best.second - second.second < ambiguityMargin)
         ) return null
         return best.first
     }

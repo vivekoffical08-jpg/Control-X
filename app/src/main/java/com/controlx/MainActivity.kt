@@ -1,5 +1,13 @@
 package com.controlx
 
+import com.controlx.assistant.AssistTriggerActivity
+import com.controlx.overlay.VoiceAccent
+import com.controlx.overlay.VoiceWave
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.systemBarsPadding
 import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.content.ClipData
@@ -32,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,15 +135,20 @@ class MainActivity : ComponentActivity() {
                                     wakeWindow.start { matched, message ->
                                         wakeActive = false
                                         wakeStatus = message
-                                        if (matched) OverlayControllerService.start(this)
+                                        if (matched) startActivity(Intent(this, AssistTriggerActivity::class.java))
                                     }
                                 }
                             },
                             onLaunchOverlay = {
                                 stopWakeWindow()
-                                if (permissions.microphoneGranted && permissions.overlayGranted) {
-                                    runCatching { OverlayControllerService.start(this) }
-                                }
+                                startActivity(Intent(this, AssistTriggerActivity::class.java))
+                            },
+                            onPaymentPause = {
+                                stopWakeWindow()
+                                commandApiClient.setFloatingBubbleEnabled(false)
+                                stopService(Intent(this, OverlayControllerService::class.java))
+                                ControlAccessibilityService.disableForPaymentSafety()
+                                refreshPermissions()
                             },
                             onClearCrash = {
                                 startupCrash = null
@@ -215,11 +229,8 @@ class MainActivity : ComponentActivity() {
 
     private fun handleLaunchIntent(intent: Intent) {
         if (intent.action != ACTION_LAUNCH_OVERLAY) return
-        val snapshot = PermissionRepository(this).snapshot()
-        if (snapshot.microphoneGranted && snapshot.overlayGranted) {
-            intent.action = null
-            OverlayControllerService.start(this)
-        }
+        intent.action = null
+        startActivity(Intent(this, AssistTriggerActivity::class.java))
     }
 
     override fun onResume() {
@@ -257,6 +268,7 @@ private fun PermissionDashboard(
     wakeActive: Boolean,
     onWakeToggle: () -> Unit,
     onLaunchOverlay: () -> Unit,
+    onPaymentPause: () -> Unit,
     onClearCrash: () -> Unit,
     onLoadServerUrl: () -> String,
     onConnectBackend: (String) -> String,
@@ -275,6 +287,15 @@ private fun PermissionDashboard(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val style = remember { context.getSharedPreferences("voice_style", android.content.Context.MODE_PRIVATE) }
+    var accent by remember { mutableStateOf(VoiceAccent.selected(context)) }
+    var upiDrafts by remember { mutableStateOf(style.getBoolean("upi_drafts", false)) }
+    var followUp by remember { mutableStateOf(style.getBoolean("follow_up", true)) }
+    var settingsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var paymentMessage by remember { mutableStateOf("") }
+    val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        onPermissionsChanged()
+    }
     var diagnosticCommand by remember { mutableStateOf("") }
     var diagnosticResult by remember { mutableStateOf("Enter a Fast-Path command.") }
     var serverUrl by remember { mutableStateOf("") }
@@ -317,26 +338,111 @@ private fun PermissionDashboard(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF090C12))
+            .systemBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = "CONTROL X",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFF8FAFC),
-        )
-        Text(
-            text = "Dynamic voice & OS assistant",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFF94A3B8),
-        )
-
-        Button(onClick = onWakeToggle, enabled = enabledForOverlay) {
-            Text(if (wakeActive) "Stop wake phrase" else "Listen for Hey Control X")
+        Text("Control X", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FilterChip(selected = !settingsOpen, onClick = { settingsOpen = false }, label = { Text("Voice") })
+            FilterChip(selected = settingsOpen, onClick = { settingsOpen = true }, label = { Text("Settings") })
         }
-        if (wakeStatus.isNotEmpty()) Text(wakeStatus)
+        if (!settingsOpen) {
+            Column(modifier = Modifier.fillMaxWidth().background(
+                androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xff283849), Color(0xff19192e))),
+                RoundedCornerShape(28.dp)).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Voice assistant", style = MaterialTheme.typography.headlineMedium)
+                androidx.compose.runtime.key(accent) {
+                    AndroidView(factory = { VoiceWave(it, accent.color) },
+                        modifier = Modifier.fillMaxWidth().height(84.dp),
+                        update = { it.listening = wakeActive })
+                }
+                Button(onClick = onLaunchOverlay, modifier = Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = Color(accent.color), contentColor = Color(0xff101522))) {
+                    Text("Ask Control X")
+                }
+                if (permissions.microphoneGranted) {
+                    androidx.compose.material3.TextButton(onClick = onWakeToggle) {
+                        Text(if (wakeActive) "Stop wake phrase" else "Listen for Hey Control X")
+                    }
+                }
+                if (wakeStatus.isNotEmpty()) Text(wakeStatus)
+            }
+            ControlCard(title = "Installed app actions", subtitle = "Ask “What can I do in Maps?” or say “Share hello via WhatsApp”.") {
+                var filter by remember { mutableStateOf("") }
+                val apps by com.controlx.platform.AppCatalogManager.apps.collectAsState()
+                OutlinedTextField(value = filter, onValueChange = { filter = it }, singleLine = true,
+                    label = { Text("Find an installed app") }, modifier = Modifier.fillMaxWidth())
+                if (filter.isNotBlank()) {
+                    val matches = apps.filter { it.launchable && it.label.contains(filter.trim(), true) }
+                    if (matches.isEmpty()) Text("No matching app")
+                    matches.take(8).forEach { app ->
+                        Text(app.label + " · " + listOfNotNull("Open",
+                            "Search".takeIf { app.canSearch }, "Share text".takeIf { app.canShareText },
+                            "UPI draft".takeIf { app.canHandleUpi && upiDrafts }).joinToString(" · "))
+                    }
+                }
+            }
+            ControlCard(title = "Personalize", subtitle = "Voice appearance and conversation") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VoiceAccent.entries.forEach { tone ->
+                        FilterChip(selected = accent == tone, onClick = {
+                            accent = tone
+                            style.edit().putString("accent", tone.name).apply()
+                        }, label = { Text(tone.label, color = Color(tone.color)) })
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Listen for a follow-up", modifier = Modifier.weight(1f))
+                    Switch(checked = followUp, onCheckedChange = {
+                        followUp = it
+                        style.edit().putBoolean("follow_up", it).apply()
+                    })
+                }
+            }
+        }
+        ControlCard(title = "Power button", subtitle = "Hold to speak on supported phones") {
+            PermissionRow("Default digital assistant", permissions.digitalAssistantGranted) {
+                val roles = if (Build.VERSION.SDK_INT >= 29)
+                    context.getSystemService(android.app.role.RoleManager::class.java) else null
+                val picker = if (Build.VERSION.SDK_INT >= 29 &&
+                    roles?.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) == true)
+                    roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT) else null
+                val routes = listOfNotNull(picker, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS), Intent(Settings.ACTION_SETTINGS))
+                routes.firstOrNull { runCatching { roleLauncher.launch(it) }.isSuccess }
+            }
+            Text("In phone Settings, search for “power button” and select the assistant for press and hold. Your phone controls the hold duration.")
+            androidx.compose.material3.TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }) { Text("Open phone settings") }
+        }
+        ControlCard(title = "Before a payment", subtitle = "Review and authorize payments in your UPI app") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Allow UPI payment drafts", modifier = Modifier.weight(1f))
+                Switch(checked = upiDrafts, onCheckedChange = {
+                    upiDrafts = it
+                    style.edit().putBoolean("upi_drafts", it).apply()
+                })
+            }
+            if (upiDrafts) Text("Type: pay <rupees> to <UPI ID> using <app name>.")
+            Button(onClick = {
+                onPaymentPause()
+                floatingBubbleEnabled = false
+                paymentMessage = "Floating tools stopped. If Accessibility is still enabled, turn Control X off in phone Settings."
+            }) { Text("Stop floating tools") }
+            if (paymentMessage.isNotEmpty()) {
+                Text(paymentMessage)
+                if (permissions.overlayGranted) {
+                    androidx.compose.material3.TextButton(onClick = {
+                        context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")))
+                    }) { Text("Manage display over other apps") }
+                }
+            }
+        }
+        if (!settingsOpen) return@Column
 
         if (!startupCrash.isNullOrBlank()) {
             Card(
@@ -373,7 +479,7 @@ private fun PermissionDashboard(
             PermissionRow("Microphone", permissions.microphoneGranted) {
                 permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
             }
-            PermissionRow("Overlay", permissions.overlayGranted) {
+            PermissionRow("Display over other apps (floating tools only)", permissions.overlayGranted) {
                 context.startActivity(
                     Intent(
                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -389,25 +495,8 @@ private fun PermissionDashboard(
             PermissionRow("Contacts (for calls & SMS drafts)", permissions.contactsGranted) {
                 permissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
             }
-            PermissionRow("Digital assistant", permissions.digitalAssistantGranted) {
-                val routes = listOf(
-                    Settings.ACTION_VOICE_INPUT_SETTINGS,
-                    "com.android.settings.action.VOICE_INPUT_SETTINGS",
-                    Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,
-                )
-                val opened = routes.firstNotNullOfOrNull { action ->
-                    runCatching {
-                        context.startActivity(
-                            Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                        true
-                    }.getOrNull()
-                }
-                if (opened != true) {
-                    context.startActivity(
-                        Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
+            if (enabledForOverlay && permissions.accessibilityGranted) {
+                Button(onClick = { OverlayControllerService.start(context) }) { Text("Open screen automation overlay") }
             }
             PermissionRow("Write settings", permissions.writeSettingsGranted) {
                 context.startActivity(
@@ -458,7 +547,7 @@ private fun PermissionDashboard(
         ControlCard(
             title = "Optional screen automation",
             subtitle = "Google Pay & UPI compatibility",
-            status = if (permissions.accessibilityGranted) "Active" else "Off (Payment safe)",
+            status = if (permissions.accessibilityGranted) "Active" else "Off",
             positiveStatus = !permissions.accessibilityGranted,
         ) {
             Text(
@@ -472,7 +561,7 @@ private fun PermissionDashboard(
                         onClick = {
                             val stopped = onDisableAccessibilityNow()
                             accessibilityActionMessage = if (stopped) {
-                                "Accessibility turned off. Restart phone once if a payment app cached a warning."
+                                "Requested that Control X turn off screen automation."
                             } else {
                                 "Opening Accessibility settings."
                             }
@@ -633,10 +722,9 @@ private fun PermissionDashboard(
         ) {
             Button(
                 modifier = Modifier.weight(1.35f),
-                enabled = enabledForOverlay,
                 onClick = onLaunchOverlay,
             ) {
-                Text("LAUNCH CONTROL X")
+                Text("Ask Control X")
             }
             Button(
                 modifier = Modifier.weight(1f),

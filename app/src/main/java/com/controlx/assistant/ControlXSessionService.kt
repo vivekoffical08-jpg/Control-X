@@ -4,9 +4,6 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
-import com.controlx.MainActivity
-import com.controlx.overlay.OverlayControllerService
-import com.controlx.platform.PermissionRepository
 
 class ControlXSessionService : VoiceInteractionSessionService() {
     override fun onNewSession(bundle: Bundle?): VoiceInteractionSession =
@@ -23,29 +20,10 @@ class ControlXVoiceSession(context: android.content.Context) :
 
     override fun onShow(args: Bundle?, flags: Int) {
         super.onShow(args, flags)
-        launchAssistant()
-    }
-
-    private fun launchAssistant() {
-        val permissions = PermissionRepository(context).snapshot()
-        val launchedDirectly = if (permissions.microphoneGranted && permissions.overlayGranted) {
-            runCatching {
-                OverlayControllerService.start(context)
-                true
-            }.getOrDefault(false)
-        } else {
-            false
+        try {
+            startAssistantActivity(Intent(context, AssistTriggerActivity::class.java))
+        } finally {
+            hide()
         }
-
-        if (!launchedDirectly) {
-            runCatching {
-                val intent = Intent(context, MainActivity::class.java).apply {
-                    action = MainActivity.ACTION_LAUNCH_OVERLAY
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-            }
-        }
-        hide()
     }
 }

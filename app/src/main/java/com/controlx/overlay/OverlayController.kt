@@ -42,7 +42,7 @@ class OverlayController(
     var onOverlayVisibilityChanged: ((Boolean) -> Unit)? = null
 
     private val appContext = context.applicationContext
-    private val manager = AssistantOverlayManager(appContext, executionGuard)
+    private val manager = AssistantOverlayManager(context, executionGuard)
     private val voiceInput by lazy { VoiceInputManager(appContext) }
     private val router = FastPathRouter(appContext)
     private val dynamicExecutor = DynamicActionExecutor(appContext, router)
@@ -90,7 +90,7 @@ class OverlayController(
     }
 
     fun show(): Boolean {
-        if (!Settings.canDrawOverlays(appContext) ||
+        if ((manager.needsOverlayPermission && !Settings.canDrawOverlays(appContext)) ||
             PaymentSafeModeMonitor.shared.isActive
         ) return false
         executionGuard.reset()
@@ -181,6 +181,25 @@ class OverlayController(
             pauseForPayment()
             return
         }
+        val request = com.controlx.router.AppRequest.parse(command)
+        if (request != null) {
+            val message = when {
+                request is com.controlx.router.AppRequest.Payment && manager.needsOverlayPermission ->
+                    "Open the Control X voice screen to prepare a payment."
+                request is com.controlx.router.AppRequest.Share &&
+                    sensitiveActionPolicy.evaluate(request.text) is SensitiveActionDecision.Blocked ->
+                    "This text contains a protected operation."
+                else -> withContext(Dispatchers.IO) {
+                    com.controlx.router.InstalledAppActions.response(appContext, request)
+                }
+            }
+            if (request is com.controlx.router.AppRequest.Help) reply(message, 0)
+            else {
+                manager.setState(OverlayState.IDLE)
+                manager.updateTranscript(message, 0)
+            }
+            return
+        }
         when (val sensitive = sensitiveActionPolicy.evaluate(command)) {
             is SensitiveActionDecision.Blocked -> {
                 manager.setState(OverlayState.PARSING)
@@ -223,7 +242,7 @@ class OverlayController(
             is FastPathResult.Executed -> {
                 manager.setState(OverlayState.EXECUTING)
                 manager.updateTranscript("✓ ${result.message}", elapsed)
-                if (Regex("""(?i)^play\b""").containsMatchIn(command) &&
+                if (manager.needsOverlayPermission && Regex("""(?i)^play\b""").containsMatchIn(command) &&
                     ControlAccessibilityService.isActive() &&
                     backendAiClient.isConfigured()
                 ) {
@@ -293,6 +312,10 @@ class OverlayController(
                 dismiss()
             }
             is DynamicExecutionResult.NeedsScreenAgent -> {
+                if (!manager.needsOverlayPermission) {
+                    manager.updateTranscript("For on-screen taps, open the screen automation overlay from Settings.", elapsed)
+                    return
+                }
                 val agentResult = taskRunner.run(outcome.goal, outcome.launchTarget) { action ->
                     requestAgentActionApproval(action)
                 }
@@ -321,7 +344,7 @@ class OverlayController(
         manager.setState(OverlayState.IDLE)
         manager.updateTranscript(text, elapsed)
         val output = speech ?: AssistantSpeech(appContext).also { speech = it }
-        val followUp: (() -> Unit)? = if (spokenTurn) {
+        val followUp: (() -> Unit)? = if (spokenTurn && appContext.getSharedPreferences("voice_style", Context.MODE_PRIVATE).getBoolean("follow_up", true)) {
             { startListening(previousAnswer = text) }
         } else null
         output.speak(text, followUp)

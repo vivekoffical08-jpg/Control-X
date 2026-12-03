@@ -108,9 +108,9 @@
         </service>
         <activity
             android:name=".assistant.AssistTriggerActivity"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:theme="@android:style/Theme.Material.NoActionBar"
             android:excludeFromRecents="true"
-            android:noHistory="true"
+            android:taskAffinity="com.controlx.voice"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />

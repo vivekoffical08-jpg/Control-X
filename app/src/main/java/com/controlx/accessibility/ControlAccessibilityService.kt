@@ -149,11 +149,16 @@ class ControlAccessibilityService : AccessibilityService() {
 
     private fun handleForegroundSafety(packageName: String?) {
         val safeMode = PaymentSafeModeMonitor.shared
+        val wasActive = safeMode.isActive
         safeMode.onForegroundPackageChanged(packageName)
         if (!safeMode.isActive) return
-
         executionGuard.stop()
         clearScreenNodes()
+        if (!wasActive) {
+            runCatching { CommandApiClient(this).setFloatingBubbleEnabled(false) }
+            stopService(android.content.Intent(this, com.controlx.overlay.OverlayControllerService::class.java))
+        }
+
         if (autoDisableOnPayment) {
             safeMode.markAccessibilityDisabled()
             if (activeInstance === this) activeInstance = null

@@ -11,7 +11,6 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Button
-import android.widget.ImageButton
 import android.widget.EditText
 import android.graphics.drawable.GradientDrawable
 import android.view.inputmethod.InputMethodManager
@@ -35,9 +34,10 @@ class AssistantOverlayManager(
     private val appContext = context.applicationContext
     private val windowManager = appContext.getSystemService(WindowManager::class.java)
     private var panel: LinearLayout? = null
-    private var scrim: View? = null
+    private val host = context as? android.app.Activity
+    private var wave: VoiceWave? = null
+    val needsOverlayPermission get() = host == null
     private var transcriptView: TextView? = null
-    private var latencyView: TextView? = null
     private var stateView: TextView? = null
     private var transcriptInput: EditText? = null
     private var confirmationBar: LinearLayout? = null
@@ -53,28 +53,16 @@ class AssistantOverlayManager(
     var onAgentActionApproval: ((Boolean) -> Unit)? = null
 
     fun show(): Boolean {
-        if (!Settings.canDrawOverlays(appContext) || panel != null) return false
+        if ((host == null && !Settings.canDrawOverlays(appContext)) || panel != null) return false
         val metrics = appContext.resources.displayMetrics
 
-        val scrimView = View(appContext).apply {
-            setBackgroundColor(0x40000000)
-        }
-        val scrimParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            (metrics.heightPixels * 0.55f).toInt(),
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP
-        }
-        windowManager.addView(scrimView, scrimParams)
-        scrim = scrimView
+        val accent = VoiceAccent.selected(appContext).color
+        val signal = VoiceWave(appContext, accent)
+        wave = signal
 
         val transcript = TextView(appContext).apply {
             setTextColor(Color.WHITE)
-            textSize = 16f
+            textSize = 21f
             movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
             setLineSpacing(0f, 1.25f)
             text = "Listening..."
@@ -86,32 +74,25 @@ class AssistantOverlayManager(
             setPadding(dp(10), dp(4), dp(10), dp(4))
             background = badgeBackground(Color.rgb(255, 196, 92))
         }
-        val latency = TextView(appContext).apply {
-            setTextColor(Color.argb(255, 100, 220, 255))
-            textSize = 12f
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            text = "[ 0ms ]"
-        }
-
         val closeButton = Button(appContext).apply {
-            text = "✕"
+            text = "Close"
             textSize = 18f
             setTextColor(Color.WHITE)
             setOnClickListener { onDismissRequested?.invoke() }
         }
         val keyboardButton = Button(appContext).apply {
-            text = "⌨"
+            text = "Type"
             textSize = 15f
             setTextColor(Color.WHITE)
             setOnClickListener { toggleKeyboard() }
         }
         val microphoneButton = Button(appContext).apply {
-            text = "🎙"
+            text = "Speak"
             contentDescription = "Listen again"
             setOnClickListener { onListenRequested?.invoke() }
         }
         val abortButton = Button(appContext).apply {
-            text = "STOP"
+            text = "Stop"
             textSize = 11f
             setTextColor(Color.WHITE)
             setOnClickListener { onEmergencyAbort?.invoke() }
@@ -153,24 +134,28 @@ class AssistantOverlayManager(
         val header = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(View(appContext).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(44), dp(4)).apply {
-                    setMargins(0, 0, dp(10), 0)
-                }
-                setBackgroundColor(Color.rgb(100, 220, 255))
-            })
             addView(stateBadge)
-            addView(latency)
             addView(View(appContext), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(keyboardButton)
-            addView(abortButton)
             addView(closeButton)
         }
+        fun styleButton(button: Button, primary: Boolean = false) {
+            button.isAllCaps = false
+            button.setTextColor(if (primary) Color.rgb(11, 17, 33) else Color.WHITE)
+            button.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                if (primary) accent else Color.rgb(47, 58, 82))
+        }
+        listOf(closeButton, keyboardButton, abortButton, cancelButton).forEach { styleButton(it) }
+        styleButton(microphoneButton, true)
+        styleButton(confirmButton, true)
         val content = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.argb((0.88 * 255).toInt(), 10, 12, 18))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(11, 17, 33), Color.rgb(29, 35, 56), Color.rgb(14, 28, 43))).apply {
+                cornerRadius = if (host == null) dp(24).toFloat() else 0f
+            }
             setPadding(dp(18), dp(12), dp(18), dp(18))
             addView(header)
+            addView(signal, LinearLayout.LayoutParams(-1, dp(if (host == null) 44 else 100)))
             addView(
                 transcript,
                 LinearLayout.LayoutParams(
@@ -180,11 +165,13 @@ class AssistantOverlayManager(
                 ).apply { setMargins(0, dp(12), 0, dp(10)) },
             )
             addView(input)
-            addView(microphoneButton, LinearLayout.LayoutParams(dp(56), dp(48)).apply {
-                gravity = Gravity.END
+            addView(LinearLayout(appContext).apply {
+                gravity = Gravity.CENTER
+                for (button in listOf(keyboardButton, microphoneButton, abortButton)) {
+                    addView(button, LinearLayout.LayoutParams(0, dp(48), 1f))
+                }
             })
             addView(confirmation)
-            setOnClickListener { onEmergencyAbort?.invoke() }
         }
 
         val params = WindowManager.LayoutParams(
@@ -198,10 +185,14 @@ class AssistantOverlayManager(
             gravity = Gravity.BOTTOM
         }
 
-        windowManager.addView(content, params)
+        if (host == null) {
+            windowManager.addView(content, params)
+        } else {
+            content.fitsSystemWindows = true
+            host.setContentView(content)
+        }
         panel = content
         transcriptView = transcript
-        latencyView = latency
         stateView = stateBadge
         transcriptInput = input
         confirmationBar = confirmation
@@ -223,10 +214,11 @@ class AssistantOverlayManager(
 
     fun updateTranscript(text: String, latencyMs: Long) {
         transcriptView?.text = text
-        latencyView?.text = "[ $latencyMs ms ]"
+        transcriptView?.scrollTo(0, 0)
     }
 
     fun setState(state: OverlayState) {
+        wave?.listening = state == OverlayState.LISTENING
         _state.value = state
         val badge = stateView ?: return
         val (text, color) = when (state) {
@@ -243,36 +235,29 @@ class AssistantOverlayManager(
 
     fun hide() {
         panel?.let {
-            windowManager.removeView(it)
+            if (host == null) windowManager.removeView(it) else it.visibility = View.GONE
             panel = null
             transcriptView = null
-            latencyView = null
             stateView = null
             transcriptInput = null
             confirmationBar = null
             confirmationText = null
         }
-        scrim?.let {
-            windowManager.removeView(it)
-            scrim = null
-        }
+        wave = null
         keyboardVisible = false
         _state.value = OverlayState.DISMISS
     }
 
     private fun toggleKeyboard() {
         val input = transcriptInput ?: return
-        val params = panel?.layoutParams as? WindowManager.LayoutParams ?: return
+        val params = panel?.layoutParams as? WindowManager.LayoutParams
         keyboardVisible = !keyboardVisible
         input.visibility = if (keyboardVisible) View.VISIBLE else View.GONE
-        params.flags = if (keyboardVisible) {
-            params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv() or
-                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
-        } else {
-            params.flags and WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv() or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (host == null && params != null) {
+            params.flags = if (keyboardVisible) params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                else params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            windowManager.updateViewLayout(panel, params)
         }
-        windowManager.updateViewLayout(panel, params)
         if (keyboardVisible) {
             input.requestFocus()
             val inputMethodManager =

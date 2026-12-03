@@ -99,7 +99,8 @@ class BackendAiClient(
                     "previousQuestion" to previousQuestion,
                     "previousAnswer" to previousAnswer,
                     "capabilities" to capabilities,
-                    "installedApps" to installedApps.filter { it.launchable }.take(150).map { app ->
+                    "installedApps" to (if (api.inventoryUploadEnabled()) installedApps else emptyList()).filter { it.launchable }
+                        .sortedByDescending { command.contains(it.label, ignoreCase = true) }.take(150).map { app ->
                         mapOf("packageName" to app.packageName, "label" to app.label)
                     },
                 ),

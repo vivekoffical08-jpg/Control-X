@@ -46,27 +46,18 @@ class PermissionRepository(
     }
 
     private fun isDigitalAssistantSelected(): Boolean {
-        val resolver = context.contentResolver
-        val selectedValues = listOf(
-            runCatching {
-                Settings.Secure.getString(resolver, "voice_interaction_service")
-            }.getOrNull(),
-            runCatching {
-                Settings.Secure.getString(resolver, "assistant")
-            }.getOrNull(),
-            runCatching {
-                Settings.Secure.getString(resolver, "voice_recognition_service")
-            }.getOrNull(),
-        )
-        val serviceName = "${context.packageName}/${ControlXAssistantComponentName()}"
-        return selectedValues.any { value ->
-            value.orEmpty().contains(context.packageName) ||
-                value.orEmpty().contains(serviceName)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roles = context.getSystemService(android.app.role.RoleManager::class.java)
+            if (roles.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+                return roles.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)
+            }
+        }
+        return listOf("assistant", "voice_interaction_service").any { key ->
+            Settings.Secure.getString(context.contentResolver, key)?.let {
+                ComponentName.unflattenFromString(it)?.packageName == context.packageName
+            } == true
         }
     }
-
-    private fun ControlXAssistantComponentName(): String =
-        com.controlx.assistant.ControlXVoiceService::class.java.name
 
     private fun isAccessibilityServiceEnabled(): Boolean {
         val accessibilityManager =
