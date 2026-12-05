@@ -3,17 +3,19 @@ package com.controlx.overlay
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.WindowManager
 import android.view.View
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
-import android.graphics.drawable.GradientDrawable
-import android.view.inputmethod.InputMethodManager
+import android.widget.LinearLayout
+import android.widget.TextView
 import com.controlx.security.ExecutionGuard
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +51,7 @@ class AssistantOverlayManager(
     var onDismissRequested: (() -> Unit)? = null
     var onTranscriptSubmit: ((String) -> Unit)? = null
     var onListenRequested: (() -> Unit)? = null
+    var onSystemVoiceRequested: (() -> Unit)? = null
     var onEmergencyAbort: (() -> Unit)? = null
     var onAgentActionApproval: ((Boolean) -> Unit)? = null
 
@@ -62,49 +65,69 @@ class AssistantOverlayManager(
 
         val transcript = TextView(appContext).apply {
             setTextColor(Color.WHITE)
-            textSize = 21f
+            textSize = 20f
             movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
-            setLineSpacing(0f, 1.25f)
+            setLineSpacing(0f, 1.28f)
             text = "Listening..."
         }
         val stateBadge = TextView(appContext).apply {
             setTextColor(Color.rgb(255, 196, 92))
             textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
             text = "● LISTENING"
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(12), dp(5), dp(12), dp(5))
             background = badgeBackground(Color.rgb(255, 196, 92))
         }
         val closeButton = Button(appContext).apply {
             text = "Close"
-            textSize = 18f
+            textSize = 13f
             setTextColor(Color.WHITE)
             setOnClickListener { onDismissRequested?.invoke() }
         }
         val keyboardButton = Button(appContext).apply {
             text = "Type"
-            textSize = 15f
+            textSize = 13f
             setTextColor(Color.WHITE)
             setOnClickListener { toggleKeyboard() }
         }
         val microphoneButton = Button(appContext).apply {
             text = "Speak"
+            textSize = 13f
             contentDescription = "Listen again"
             setOnClickListener { onListenRequested?.invoke() }
         }
+        val systemVoiceButton = Button(appContext).apply {
+            text = "Sys Mic"
+            textSize = 13f
+            contentDescription = "System voice prompt"
+            setOnClickListener { onSystemVoiceRequested?.invoke() }
+        }
         val abortButton = Button(appContext).apply {
             text = "Stop"
-            textSize = 11f
+            textSize = 13f
             setTextColor(Color.WHITE)
             setOnClickListener { onEmergencyAbort?.invoke() }
         }
         val input = EditText(appContext).apply {
-            hint = "Type a command"
+            hint = "Type e.g. 'call Mom' or 'open WhatsApp and say hi'"
             setTextColor(Color.WHITE)
-            setHintTextColor(Color.argb(180, 255, 255, 255))
+            setHintTextColor(Color.argb(170, 203, 213, 225))
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setSingleLine(true)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.argb(140, 15, 23, 42))
+                setStroke(dp(1), Color.argb(120, 148, 163, 184))
+            }
             visibility = View.GONE
             setOnEditorActionListener { view, _, _ ->
                 val text = text?.toString()?.trim().orEmpty()
-                if (text.isNotEmpty()) onTranscriptSubmit?.invoke(text)
+                if (text.isNotEmpty()) {
+                    view.text = ""
+                    onTranscriptSubmit?.invoke(text)
+                }
                 true
             }
         }
@@ -124,7 +147,12 @@ class AssistantOverlayManager(
         val confirmation = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.argb(180, 30, 41, 59))
+            }
             visibility = View.GONE
             addView(confirmationTextView)
             addView(confirmButton)
@@ -138,45 +166,83 @@ class AssistantOverlayManager(
             addView(View(appContext), LinearLayout.LayoutParams(0, 1, 1f))
             addView(closeButton)
         }
-        fun styleButton(button: Button, primary: Boolean = false) {
+
+        fun styleButton(button: Button, primary: Boolean = false, danger: Boolean = false) {
             button.isAllCaps = false
-            button.setTextColor(if (primary) Color.rgb(11, 17, 33) else Color.WHITE)
-            button.backgroundTintList = android.content.res.ColorStateList.valueOf(
-                if (primary) accent else Color.rgb(47, 58, 82))
+            button.typeface = Typeface.DEFAULT_BOLD
+            button.setTextColor(
+                when {
+                    primary -> Color.rgb(11, 17, 33)
+                    danger -> Color.rgb(254, 202, 202)
+                    else -> Color.WHITE
+                },
+            )
+            button.backgroundTintList = null
+            button.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(
+                    when {
+                        primary -> accent
+                        danger -> Color.rgb(127, 29, 29)
+                        else -> Color.rgb(41, 52, 74)
+                    },
+                )
+            }
+            button.minHeight = dp(44)
+            button.setPadding(dp(10), dp(6), dp(10), dp(6))
         }
-        listOf(closeButton, keyboardButton, abortButton, cancelButton).forEach { styleButton(it) }
-        styleButton(microphoneButton, true)
-        styleButton(confirmButton, true)
+
+        listOf(closeButton, keyboardButton, systemVoiceButton, cancelButton).forEach { styleButton(it) }
+        styleButton(microphoneButton, primary = true)
+        styleButton(confirmButton, primary = true)
+        styleButton(abortButton, danger = true)
+
+        val buttonBar = LinearLayout(appContext).apply {
+            gravity = Gravity.CENTER
+            val gap = dp(6)
+            listOf(keyboardButton, microphoneButton, systemVoiceButton, abortButton).forEachIndexed { idx, btn ->
+                val lp = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                    if (idx > 0) marginStart = gap
+                }
+                addView(btn, lp)
+            }
+        }
+
         val content = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(11, 17, 33), Color.rgb(29, 35, 56), Color.rgb(14, 28, 43))).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(9, 14, 28), Color.rgb(22, 30, 52), Color.rgb(12, 25, 42)),
+            ).apply {
                 cornerRadius = if (host == null) dp(24).toFloat() else 0f
+                if (host == null) setStroke(dp(1), Color.argb(90, 125, 211, 252))
             }
-            setPadding(dp(18), dp(12), dp(18), dp(18))
+            setPadding(dp(18), dp(14), dp(18), dp(18))
             addView(header)
-            addView(signal, LinearLayout.LayoutParams(-1, dp(if (host == null) 44 else 100)))
+            addView(signal, LinearLayout.LayoutParams(-1, dp(if (host == null) 46 else 96)))
             addView(
                 transcript,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     0,
                     1f,
-                ).apply { setMargins(0, dp(12), 0, dp(10)) },
+                ).apply { setMargins(0, dp(12), 0, dp(12)) },
             )
-            addView(input)
-            addView(LinearLayout(appContext).apply {
-                gravity = Gravity.CENTER
-                for (button in listOf(keyboardButton, microphoneButton, abortButton)) {
-                    addView(button, LinearLayout.LayoutParams(0, dp(48), 1f))
-                }
-            })
+            addView(
+                input,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { setMargins(0, 0, 0, dp(10)) },
+            )
+            addView(buttonBar)
             addView(confirmation)
         }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            (metrics.heightPixels * 0.45f).toInt(),
+            (metrics.heightPixels * 0.46f).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -201,6 +267,20 @@ class AssistantOverlayManager(
         return true
     }
 
+    fun setCompact(compact: Boolean) {
+        val root = panel ?: return
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            child.visibility = when {
+                child == transcriptView -> View.VISIBLE
+                compact -> View.GONE
+                child == transcriptInput -> if (keyboardVisible) View.VISIBLE else View.GONE
+                child == confirmationBar -> if (!confirmationText?.text.isNullOrEmpty()) View.VISIBLE else View.GONE
+                else -> View.VISIBLE
+            }
+        }
+    }
+
     fun requestAgentActionApproval(thought: String) {
         confirmationText?.text = "Allow action: $thought"
         confirmationBar?.visibility = View.VISIBLE
@@ -222,11 +302,11 @@ class AssistantOverlayManager(
         _state.value = state
         val badge = stateView ?: return
         val (text, color) = when (state) {
-            OverlayState.IDLE -> "● IDLE" to Color.LTGRAY
+            OverlayState.IDLE -> "● READY" to Color.LTGRAY
             OverlayState.LISTENING -> "● LISTENING" to Color.rgb(255, 196, 92)
-            OverlayState.PARSING -> "◌ PARSING" to Color.rgb(100, 220, 255)
+            OverlayState.PARSING -> "◌ WORKING" to Color.rgb(100, 220, 255)
             OverlayState.EXECUTING -> "● EXECUTING" to Color.rgb(90, 240, 170)
-            OverlayState.DISMISS -> "● DISMISS" to Color.WHITE
+            OverlayState.DISMISS -> "● CLOSED" to Color.WHITE
         }
         badge.text = text
         badge.setTextColor(color)
@@ -234,8 +314,13 @@ class AssistantOverlayManager(
     }
 
     fun hide() {
-        panel?.let {
-            if (host == null) windowManager.removeView(it) else it.visibility = View.GONE
+        panel?.let { view ->
+            if (host == null) {
+                runCatching { windowManager.removeViewImmediate(view) }
+                    .onFailure { runCatching { windowManager.removeView(view) } }
+            } else {
+                view.visibility = View.GONE
+            }
             panel = null
             transcriptView = null
             stateView = null
@@ -254,18 +339,19 @@ class AssistantOverlayManager(
         keyboardVisible = !keyboardVisible
         input.visibility = if (keyboardVisible) View.VISIBLE else View.GONE
         if (host == null && params != null) {
-            params.flags = if (keyboardVisible) params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-                else params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            windowManager.updateViewLayout(panel, params)
+            params.flags = if (keyboardVisible) {
+                params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            } else {
+                params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            }
+            runCatching { windowManager.updateViewLayout(panel, params) }
         }
+        val inputMethodManager =
+            appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         if (keyboardVisible) {
             input.requestFocus()
-            val inputMethodManager =
-                appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             inputMethodManager.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
         } else {
-            val inputMethodManager =
-                appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             inputMethodManager.hideSoftInputFromWindow(input.windowToken, 0)
         }
     }
@@ -274,7 +360,7 @@ class AssistantOverlayManager(
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(14).toFloat()
-            setColor(Color.argb(35, Color.red(color), Color.green(color), Color.blue(color)))
+            setColor(Color.argb(38, Color.red(color), Color.green(color), Color.blue(color)))
             setStroke(dp(1), color)
         }
 

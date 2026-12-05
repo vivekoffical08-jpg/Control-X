@@ -28,3 +28,10 @@ Before opening a payment app, tap **Stop floating tools** if you previously enab
 The Kotlin compiler compiled the wake-phrase listener, recognition adapter, and speech output class against the Android 35 SDK. The source passed the Git whitespace check. End-to-end recognition accuracy, audio playback, and assistant gesture activation still need a phone test. Wake-phrase activation while the screen is locked or while another app is open remains unimplemented.
 
 The Android debug APK built successfully and all 28 Android unit tests passed. The server production code compiled. The server tests could not run because kotlin-test-junit 2.0.21 was unavailable in the offline dependency cache.
+
+
+## Hands-free app switching
+
+With **Listen for a follow-up** enabled and Android picture-in-picture available, open the voice assistant on an unlocked phone and say “Go to YouTube,” “Now WhatsApp,” then “Open TED.” Use the names of installed apps. Control X keeps its voice activity visible in a small system window and gives you up to 12 seconds to begin the next request after each launch. A new command must be recognized within that window. Say “stop listening” to finish, or close the small window. With picture-in-picture unavailable, a matched app still opens. The phone controls the power-button gesture and its duration.
+
+The regression tests cover command parsing. Verifying the number of correct launches out of 100 spoken commands requires trials on the target phone.

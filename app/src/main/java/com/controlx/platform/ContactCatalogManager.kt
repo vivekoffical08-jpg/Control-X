@@ -10,6 +10,7 @@ import java.util.concurrent.Executors
 data class CatalogContact(
     val displayName: String,
     val phoneNumber: String,
+    val isPrimary: Boolean = false,
 )
 
 object ContactCatalogManager {
@@ -31,6 +32,14 @@ object ContactCatalogManager {
             label = CatalogContact::displayName,
         )
 
+    fun findAmbiguousCandidates(query: String, limit: Int = 3): List<CatalogContact> =
+        LocalCatalogMatcher.topMatches(
+            query = query,
+            candidates = catalog,
+            label = CatalogContact::displayName,
+            limit = limit,
+        )
+
     @Synchronized
     fun refresh(context: Context): Boolean {
         val appContext = context.applicationContext
@@ -46,6 +55,7 @@ object ContactCatalogManager {
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY,
         )
         val contacts: List<CatalogContact> = try {
             val cursor = appContext.contentResolver.query(
@@ -53,7 +63,7 @@ object ContactCatalogManager {
                 projection,
                 null,
                 null,
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC",
+                "${ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY} DESC, ${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC",
             ) ?: run {
                 catalog = emptyList()
                 return false
@@ -65,12 +75,16 @@ object ContactCatalogManager {
                 val numberIndex = cursor.getColumnIndexOrThrow(
                     ContactsContract.CommonDataKinds.Phone.NUMBER,
                 )
+                val primaryIndex = cursor.getColumnIndex(
+                    ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY,
+                )
                 val result = mutableListOf<CatalogContact>()
                 while (cursor.moveToNext()) {
                     val name = cursor.getString(nameIndex)?.trim().orEmpty()
                     val number = cursor.getString(numberIndex)?.trim().orEmpty()
+                    val primary = primaryIndex >= 0 && cursor.getInt(primaryIndex) > 0
                     if (name.isNotEmpty() && number.isNotEmpty()) {
-                        result += CatalogContact(name, number)
+                        result += CatalogContact(name, number, isPrimary = primary)
                     }
                 }
                 result
@@ -80,9 +94,22 @@ object ContactCatalogManager {
             return false
         }
 
-        catalog = contacts.distinctBy {
-            "${LocalCatalogMatcher.normalize(it.displayName)}|${it.phoneNumber}"
-        }
+        catalog = deduplicateContacts(contacts)
         return true
+    }
+
+    internal fun deduplicateContacts(rawContacts: List<CatalogContact>): List<CatalogContact> {
+        val sorted = rawContacts.sortedWith(
+            compareByDescending<CatalogContact> { it.isPrimary }
+                .thenByDescending { it.phoneNumber.trim().startsWith("+") }
+                .thenBy { LocalCatalogMatcher.normalize(it.displayName) },
+        )
+        val seenKeys = mutableSetOf<String>()
+        return sorted.filter { contact ->
+            val normalizedName = LocalCatalogMatcher.normalize(contact.displayName)
+            val digits = contact.phoneNumber.filter(Char::isDigit)
+            val tailKey = if (digits.length >= 10) digits.takeLast(10) else digits
+            seenKeys.add("$normalizedName|$tailKey")
+        }
     }
 }

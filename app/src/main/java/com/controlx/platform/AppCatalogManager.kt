@@ -11,6 +11,7 @@ data class CatalogApp(
     val label: String,
     val launchable: Boolean,
     val canSearch: Boolean = false,
+    val canPlayMedia: Boolean = false,
     val canShareText: Boolean = false,
     val canHandleUpi: Boolean = false,
 )
@@ -75,6 +76,7 @@ object AppCatalogManager {
                     appContext.checkSelfPermission(it.permission) == PackageManager.PERMISSION_GRANTED) }
                 .map { it.packageName }.toSet()
         }
+        val mediaPlayers = handlers(Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH))
         val searchable = handlers(Intent(Intent.ACTION_SEARCH))
         val textTargets = handlers(Intent(Intent.ACTION_SEND).setType("text/plain"))
         val upiTargets = handlers(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("upi://pay")))
@@ -85,6 +87,7 @@ object AppCatalogManager {
                 packageManager.getApplicationLabel(applicationInfo).toString()
             }.getOrDefault(packageName)
             CatalogApp(packageName, label, launchable = packageName in launchablePackages,
+                canPlayMedia = packageName in mediaPlayers,
                 canSearch = packageName in searchable, canShareText = packageName in textTargets,
                 canHandleUpi = packageName in upiTargets)
         }.distinctBy(CatalogApp::packageName)

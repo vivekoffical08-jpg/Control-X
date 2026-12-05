@@ -43,7 +43,7 @@ data class AgentAction(
 )
 
 sealed interface FastPathResult {
-    data class Executed(val message: String, val latencyMs: Long) : FastPathResult
+    data class Executed(val message: String, val latencyMs: Long, val youtubeSelectionQuery: String? = null) : FastPathResult
     data object Unhandled : FastPathResult
     data class Error(val reason: String) : FastPathResult
 }

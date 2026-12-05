@@ -42,8 +42,17 @@ class FastPathRouter(private val context: Context) {
             SensitiveActionDecision.Allowed -> Unit
         }
         val started = System.nanoTime()
-        val normalized = command.trim().lowercase()
+        val trimmedRaw = command.trim()
+        val normalized = OfflineCommandParser.normalizeSpokenCommand(trimmedRaw).lowercase()
+        val offlineCommand = OfflineCommandParser.parse(trimmedRaw)
+        val targeted = TargetedCommand.parse(trimmedRaw)
         val result = when {
+            offlineCommand != null -> executeOfflineCommand(offlineCommand)
+            targeted != null -> if (targeted.playback) {
+                MediaPlaybackController.playInApp(context, targeted)
+            } else {
+                AppActionDispatcher.searchInApp(context, targeted.app, targeted.query)
+            }
             normalized.matches(Regex("""^(close|exit)\b.*""")) ->
                 if (ControlAccessibilityService.performGlobalAction(
                         android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME,
@@ -79,11 +88,6 @@ class FastPathRouter(private val context: Context) {
                     android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS,
                     "Notifications",
                 )
-            normalized.matches(Regex("""^(navigate|directions)\s+to\s+(.+)$""")) -> {
-                val place = Regex("""^(?:navigate|directions)\s+to\s+(.+)$""")
-                    .find(normalized)?.groupValues?.get(1).orEmpty()
-                AppActionDispatcher.mapsAction(context, place, navigate = true)
-            }
             normalized.matches(Regex("""^(?:search|find)\s+(.+?)\s+(?:on|in)\s+([a-z0-9 ._-]+)$""")) -> {
                 val match = Regex("""^(?:search|find)\s+(.+?)\s+(?:on|in)\s+([a-z0-9 ._-]+)$""")
                     .find(normalized)
@@ -91,10 +95,6 @@ class FastPathRouter(private val context: Context) {
                 val app = match?.groupValues?.get(2).orEmpty()
                 AppActionDispatcher.searchInApp(context, app, query)
             }
-            normalized.matches(Regex("""^(?:take (?:a )?(?:photo|picture|selfie)|open camera)$""")) ->
-                AppActionDispatcher.openCamera(context, video = false)
-            normalized.matches(Regex("""^(?:record (?:a )?video|open video camera)$""")) ->
-                AppActionDispatcher.openCamera(context, video = true)
             normalized.matches(Regex("""^(search|google|look up|find)\b.*""")) ->
                 searchInternet(normalized)
             normalized.matches(Regex("""^(play)\b.*""")) ->
@@ -102,7 +102,7 @@ class FastPathRouter(private val context: Context) {
             normalized.matches(Regex("""^(call|dial)\b.*""")) ->
                 dialCommand(normalized)
             normalized.matches(Regex("""^(type|write)\b.*""")) ->
-                typeTextCommand(command.trim())
+                typeTextCommand(trimmedRaw)
             normalized.matches(Regex("""^(lock|lock screen)$""")) ->
                 lockScreen()
             normalized.contains("screenshot") ||
@@ -148,14 +148,63 @@ class FastPathRouter(private val context: Context) {
         }
 
         if (result is FastPathResult.Executed) {
-            FastPathResult.Executed(
-                result.message,
-                (System.nanoTime() - started) / 1_000_000,
-            )
+            result.copy(latencyMs = (System.nanoTime() - started) / 1_000_000)
         } else {
             result
         }
     }
+
+    private suspend fun executeOfflineCommand(command: OfflineCommand): FastPathResult =
+        when (command) {
+            is OfflineCommand.Call -> dialQuery(command.target)
+            is OfflineCommand.WhatsAppMessage ->
+                AppActionDispatcher.whatsappMessage(context, command.recipient, command.message)
+            is OfflineCommand.DraftSms -> draftSms(command.recipient, command.message)
+            is OfflineCommand.DraftEmail ->
+                AppActionDispatcher.draftEmail(context, command.recipient, command.subject, command.body)
+            is OfflineCommand.MapsAction ->
+                AppActionDispatcher.mapsAction(context, command.query, command.navigate)
+            is OfflineCommand.OpenCamera -> AppActionDispatcher.openCamera(context, command.video)
+            is OfflineCommand.CreateCalendarEvent ->
+                AppActionDispatcher.createCalendarEvent(context, command.title, null)
+            is OfflineCommand.OpenAppAndShareText ->
+                AppActionDispatcher.shareTextInApp(context, command.appQuery, command.text)
+            is OfflineCommand.OpenAppAndType -> {
+                if (ControlAccessibilityService.isActive()) {
+                    if (!launchApp(command.appQuery)) {
+                        FastPathResult.Error("No installed app matched '${command.appQuery}'.")
+                    } else {
+                        kotlinx.coroutines.delay(900)
+                        if (ControlAccessibilityService.activeInstance()?.typeIntoFocusedNode(command.text) == true) {
+                            FastPathResult.Executed("Opened ${command.appQuery} and entered text.", 0)
+                        } else {
+                            FastPathResult.Executed(
+                                "Opened ${command.appQuery}. Tap an input field or ask me to share text instead.",
+                                0,
+                            )
+                        }
+                    }
+                } else {
+                    AppActionDispatcher.shareTextInApp(context, command.appQuery, command.text)
+                }
+            }
+            is OfflineCommand.OpenAppAndScroll -> {
+                if (!ControlAccessibilityService.isActive()) {
+                    FastPathResult.Error(
+                        "Enable Optional Screen Automation in Settings to scroll inside ${command.appQuery}.",
+                    )
+                } else if (!launchApp(command.appQuery)) {
+                    FastPathResult.Error("No installed app matched '${command.appQuery}'.")
+                } else {
+                    kotlinx.coroutines.delay(850)
+                    if (ControlAccessibilityService.scroll(command.direction)) {
+                        FastPathResult.Executed("Opened ${command.appQuery} and scrolled ${command.direction.name.lowercase()}.", 0)
+                    } else {
+                        FastPathResult.Error("No scrollable view found in ${command.appQuery}.")
+                    }
+                }
+            }
+        }
 
     fun launchApp(query: String): Boolean {
         return AppLauncher.launch(context, query)
@@ -324,16 +373,23 @@ class FastPathRouter(private val context: Context) {
         if (trimmed.isBlank()) {
             return FastPathResult.Error("Say 'call' or 'dial' followed by a name or number.")
         }
-        val isPhoneNumber = trimmed.filter { it.isDigit() || it == '+' }.length >= 6
+        val isPhoneNumber = trimmed.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+            .let { it.count(Char::isDigit) >= 6 || (it.startsWith("*") && it.endsWith("#")) }
         if (!isPhoneNumber && !ContactCaller.hasContactsPermission(context)) {
             return FastPathResult.Error(
-                "Grant Contacts permission to call by name. A phone number can be dialed without it.",
+                "Grant Contacts permission to call '$trimmed' by name, or dial a phone number directly.",
             )
         }
-        return if (ContactCaller.dial(context, trimmed)) {
-            FastPathResult.Executed("Dialer opened for $trimmed.", 0)
+        if (ContactCaller.dial(context, trimmed)) {
+            return FastPathResult.Executed("Dialer opened for $trimmed.", 0)
+        }
+        val matches = if (!isPhoneNumber) ContactCaller.ambiguousNames(context, trimmed) else emptyList()
+        return if (matches.size > 1) {
+            FastPathResult.Error(
+                "Multiple contacts match '$trimmed': ${matches.joinToString(", ")}. Say the full name.",
+            )
         } else {
-            FastPathResult.Error("No matching contact or valid phone number found.")
+            FastPathResult.Error("No matching contact or valid phone number found for '$trimmed'.")
         }
     }
 
@@ -384,6 +440,7 @@ class FastPathRouter(private val context: Context) {
 
     fun playMediaQuery(query: String): FastPathResult {
         val trimmed = query.trim()
+        TargetedCommand.parse("play $trimmed")?.let { return MediaPlaybackController.playInApp(context, it) }
         return if (trimmed.isNotBlank() && MediaPlaybackController.play(context, trimmed)) {
             FastPathResult.Executed("Opened media search for $trimmed.", 0)
         } else {

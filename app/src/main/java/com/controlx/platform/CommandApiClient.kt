@@ -36,6 +36,20 @@ data class AuthorizedHttpResponse(
     val errorMessage: String? = null,
 )
 
+data class BackendConnectResult(
+    val connected: Boolean,
+    val statusLabel: String,
+    val detailMessage: String,
+    val aiConfigured: Boolean = false,
+)
+
+data class InventorySyncResult(
+    val synced: Boolean,
+    val appCount: Int,
+    val statusLabel: String,
+    val detailMessage: String,
+)
+
 class CommandApiClient(context: Context) {
     private val appContext = context.applicationContext
     private val masterKey by lazy {
@@ -77,13 +91,7 @@ class CommandApiClient(context: Context) {
         configureServerUrl(baseUrl, apiToken)
 
     fun configureServerUrl(baseUrl: String, optionalAdminToken: String = ""): Boolean {
-        val normalized = baseUrl.trim().trimEnd('/')
-        if (normalized.isNotEmpty() &&
-            !normalized.startsWith("https://") &&
-            !normalized.startsWith("http://")
-        ) {
-            return false
-        }
+        val normalized = normalizeServerUrl(baseUrl) ?: return false
         val previousUrl = getEffectiveBaseUrl()
         val editor = preferences.edit()
         if (normalized.isEmpty()) {
@@ -100,6 +108,92 @@ class CommandApiClient(context: Context) {
             editor.remove(KEY_DEVICE_TOKEN)
         }
         return editor.commit()
+    }
+
+    fun connectAndDiagnose(rawUrl: String = getEffectiveBaseUrl()): BackendConnectResult {
+        val normalized = normalizeServerUrl(rawUrl)
+            ?: return BackendConnectResult(
+                connected = false,
+                statusLabel = "Invalid URL",
+                detailMessage = "Enter a valid URL such as https://your-server.example.com or http://192.168.1.x:8080.",
+            )
+        if (!configureServerUrl(normalized)) {
+            return BackendConnectResult(
+                connected = false,
+                statusLabel = "Invalid URL",
+                detailMessage = "Could not save server URL.",
+            )
+        }
+        val baseUrl = getEffectiveBaseUrl()
+        if (baseUrl.isBlank()) {
+            return BackendConnectResult(
+                connected = false,
+                statusLabel = "Offline mode",
+                detailMessage = "No server URL configured. Core apps, calls, messaging, search & alarms work offline.",
+            )
+        }
+
+        val healthRequest = Request.Builder().url("$baseUrl/health").get().build()
+        val healthOutcome = runCatching {
+            client.newCall(healthRequest).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@runCatching Result.failure<Boolean>(
+                        IllegalStateException("Server health check returned HTTP ${response.code}."),
+                    )
+                }
+                val aiConfigured = runCatching {
+                    JsonParser.parseString(rawBody)
+                        .takeIf { it.isJsonObject }
+                        ?.asJsonObject
+                        ?.get("aiConfigured")
+                        ?.takeIf { it.isJsonPrimitive }
+                        ?.asBoolean == true
+                }.getOrDefault(false)
+                Result.success(aiConfigured)
+            }
+        }.getOrElse { error -> Result.failure(error) }
+
+        if (healthOutcome.isFailure) {
+            return BackendConnectResult(
+                connected = false,
+                statusLabel = "Unreachable",
+                detailMessage = explainNetworkError(baseUrl, healthOutcome.exceptionOrNull()),
+            )
+        }
+        val aiReady = healthOutcome.getOrDefault(false)
+
+        val registrationError = runCatching {
+            if (ensureDeviceToken(forceReset = false) == null) {
+                "Server accepted /health but did not issue a device token."
+            } else {
+                null
+            }
+        }.getOrElse { error -> explainNetworkError(baseUrl, error) }
+
+        if (registrationError != null) {
+            return BackendConnectResult(
+                connected = false,
+                statusLabel = "Sign-in failed",
+                detailMessage = registrationError,
+                aiConfigured = aiReady,
+            )
+        }
+        return if (aiReady) {
+            BackendConnectResult(
+                connected = true,
+                statusLabel = "Connected",
+                detailMessage = "Device signed in and NVIDIA AI proxy is ready.",
+                aiConfigured = true,
+            )
+        } else {
+            BackendConnectResult(
+                connected = true,
+                statusLabel = "Server OK (AI unset)",
+                detailMessage = "Device signed in, but NVIDIA_API_KEY is not configured on the server.",
+                aiConfigured = false,
+            )
+        }
     }
 
     fun clearConfiguration(): Boolean =
@@ -321,19 +415,75 @@ class CommandApiClient(context: Context) {
             .commit()
     }
 
-    fun syncAppInventory(): Boolean {
-        if (!isConfigured() || !inventoryUploadEnabled()) return false
+    fun syncAppInventory(): Boolean = syncAppInventoryDetailed().synced
+
+    fun syncAppInventoryDetailed(): InventorySyncResult {
         val inventory = scanInstalledApps()
+        if (!isConfigured()) {
+            return InventorySyncResult(
+                synced = false,
+                appCount = inventory.size,
+                statusLabel = "${inventory.size} apps local",
+                detailMessage = "Ready offline. Cloud sync is optional and activates when you connect a backend URL.",
+            )
+        }
+        if (!inventoryUploadEnabled()) {
+            return InventorySyncResult(
+                synced = false,
+                appCount = inventory.size,
+                statusLabel = "${inventory.size} apps local",
+                detailMessage = "Local catalog ready. Tap Enable Cloud Sync to upload.",
+            )
+        }
+        val baseUrl = getEffectiveBaseUrl()
         return runCatching {
-            postAuthorizedJson("/api/v1/app-inventory") { deviceId ->
+            val response = postAuthorizedJson("/api/v1/app-inventory") { deviceId ->
                 gson.toJson(
                     mapOf(
                         "deviceId" to deviceId,
                         "apps" to inventory.map { it.copy(deviceId = deviceId) },
                     ),
                 )
-            }.isSuccessful
-        }.getOrElse { false }
+            }
+            if (response.isSuccessful) {
+                InventorySyncResult(
+                    synced = true,
+                    appCount = inventory.size,
+                    statusLabel = "${inventory.size} apps synced",
+                    detailMessage = "Uploaded to backend.",
+                )
+            } else {
+                InventorySyncResult(
+                    synced = false,
+                    appCount = inventory.size,
+                    statusLabel = "${inventory.size} apps local",
+                    detailMessage = response.errorMessage ?: "Server returned HTTP ${response.code}.",
+                )
+            }
+        }.getOrElse { error ->
+            InventorySyncResult(
+                synced = false,
+                appCount = inventory.size,
+                statusLabel = "${inventory.size} apps local",
+                detailMessage = explainNetworkError(baseUrl, error),
+            )
+        }
+    }
+
+    private fun explainNetworkError(baseUrl: String, error: Throwable?): String {
+        val msg = error?.message.orEmpty()
+        return when {
+            error is java.net.UnknownHostException ->
+                "Host not found for '$baseUrl'. Check URL spelling and internet connection."
+            error is java.net.ConnectException || error is java.net.SocketTimeoutException ->
+                "Cannot reach $baseUrl. Confirm the server is running and accessible on Wi-Fi."
+            error is javax.net.ssl.SSLHandshakeException ->
+                "HTTPS certificate check failed for $baseUrl."
+            msg.contains("CLEARTEXT", ignoreCase = true) ->
+                "Cleartext HTTP was blocked; use https:// for public servers."
+            msg.isNotBlank() -> msg
+            else -> "Network request to $baseUrl failed."
+        }
     }
 
     fun saveCommand(
@@ -384,5 +534,27 @@ class CommandApiClient(context: Context) {
         private const val KEY_INVENTORY_UPLOAD = "inventory_upload"
         private const val KEY_AUTO_DISABLE_PAYMENT_ACCESSIBILITY = "auto_disable_payment_accessibility"
         private const val KEY_FLOATING_BUBBLE = "floating_bubble_enabled"
+
+        internal fun normalizeServerUrl(rawInput: String): String? {
+            var cleaned = rawInput.trim()
+            if (cleaned.isEmpty()) return ""
+            cleaned = cleaned.replace(Regex("""(?i)/(?:health|api/.*)$"""), "").trimEnd('/')
+            if (!cleaned.startsWith("http://", ignoreCase = true) &&
+                !cleaned.startsWith("https://", ignoreCase = true)
+            ) {
+                val hostPart = cleaned.substringBefore('/').substringBefore(':')
+                val isLocalHost = hostPart.equals("localhost", ignoreCase = true) ||
+                    hostPart.endsWith(".local", ignoreCase = true) ||
+                    Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""").matches(hostPart)
+                cleaned = (if (isLocalHost) "http://" else "https://") + cleaned
+            }
+            val uri = runCatching { java.net.URI(cleaned) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val portSuffix = if (uri.port != -1) ":${uri.port}" else ""
+            val path = uri.rawPath?.trimEnd('/').orEmpty()
+            return "$scheme://$host$portSuffix$path"
+        }
     }
 }

@@ -50,13 +50,18 @@ app/
       ControlXModels.kt
     input/
       AndroidVoiceInputEngine.kt
+      AndroidVoiceRecognitionService.kt
+      RecognizerProvider.kt
       VoiceInputEngine.kt
       VoiceInputManager.kt
+      WakePhraseWindow.kt
     overlay/
       AssistantOverlayManager.kt
+      AssistantSpeech.kt
       FloatingTriggerManager.kt
       OverlayController.kt
       OverlayControllerService.kt
+      VoiceWave.kt
     platform/
       AppCatalogManager.kt
       CommandApiClient.kt
@@ -67,11 +72,15 @@ app/
     router/
       AppActionDispatcher.kt
       AppLauncher.kt
+      AppSwitchCommand.kt
       ContactCaller.kt
       DynamicActionExecutor.kt
       FastPathRouter.kt
       HotspotAutomation.kt
+      InstalledAppActions.kt
       MediaPlaybackController.kt
+      OfflineCommandParser.kt
+      TargetedCommand.kt
 server/
   src/main/kotlin/com/controlx/server/
     DeviceAuthRepository.kt
@@ -398,6 +407,14 @@ Future development should proceed in this order:
 11. Biometric approval UI for future explicitly allowed high-risk operations.
 
 ## 15. Change Log
+
+### 2026-12-05 — Voice-to-Text Reliability, Contact Calling, Offline Actions, Backend Diagnostics & UI Redesign
+
+- Fixed voice-to-text failures by extracting `RecognizerProvider` to select non-Control-X external `RecognitionService` providers (`com.google.android.tts` / `com.google.android.as` / Google App), eliminating `AndroidVoiceRecognitionService` self-binding loops, fixing `BIND_RECOGNITION_SERVICE` in `AndroidManifest.xml`, adding `FOREGROUND_SERVICE_MICROPHONE` / `FOREGROUND_SERVICE_TYPE_MICROPHONE` on `OverlayControllerService`, running `SpeechRecognizer` lifecycles cleanly on the Main thread with partial-transcript fallback, and adding an automatic & manual **Sys Mic** (`RecognizerIntent.ACTION_RECOGNIZE_SPEECH`) dialog fallback in `AssistTriggerActivity` and `AssistantOverlayManager`.
+- Fixed contact calling and duplicate matching: deduplicated synced/formatted duplicate numbers per contact in `ContactCatalogManager`, avoided same-person ties in `LocalCatalogMatcher`, cleaned tel URIs with `Uri.fromParts` in `ContactCaller`, added distinct ambiguity candidate error messages, and expanded calling phrasings (`call to`, `make a call to`, `phone`, `ring`, `ko call karo`) in `OfflineCommandParser`.
+- Expanded 100% offline command execution via `OfflineCommandParser`, `AppActionDispatcher`, and `FastPathRouter` for compound `"open WhatsApp and type/send/message ..."`, SMS drafts, email drafts, camera photo/video, maps directions, calendar reminders, and `"open <app> and share/type/scroll ..."`, alongside existing `TargetedCommand` and `AppSwitchCommand`.
+- Improved backend & inventory onboarding: added `app/src/debug/AndroidManifest.xml` (`usesCleartextTraffic="true"`) so local Docker dev servers (`http://192.168.x.x:8080`) work cleanly on Android 9+, added smart `normalizeServerUrl` auto-prefixing + `/health` diagnostics in `CommandApiClient.connectAndDiagnose`, separated offline local app discovery (`ready offline`) from optional cloud sync in `syncAppInventoryDetailed`, and updated Digital Assistant session handling (`ControlXSessionService` `onHandleAssist` + `onShow` debounce + `PermissionRepository` dual check) with clear OEM notes explaining Android's 3x power Emergency SOS/Camera lock.
+- Upgraded `MainActivity.kt` UI into separated **Voice Home** and **Setup & AI** tabs (with upfront Mic/Contacts prompt, Floating Bubble switch on the home card, quick command chips, and rounded overlay pill controls) plus added unit tests in `OfflineCommandParserTest.kt`.
 
 ### 2026-11-28 — In-App Task Execution & Multi-Trigger Activation
 

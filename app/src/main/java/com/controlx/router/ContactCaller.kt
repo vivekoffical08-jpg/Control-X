@@ -19,8 +19,12 @@ object ContactCaller {
         val raw = query.trim()
         if (raw.isEmpty()) return null
 
-        val directNumber = raw.filter { it.isDigit() || it == '+' }.takeIf { it.length >= 6 }
-        if (directNumber != null) return directNumber
+        val directDigits = raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        if (directDigits.count(Char::isDigit) >= 6 ||
+            (directDigits.startsWith("*") && directDigits.endsWith("#") && directDigits.length >= 3)
+        ) {
+            return directDigits
+        }
 
         if (!hasContactsPermission(context)) return null
         if (ContactCatalogManager.snapshot().isEmpty()) {
@@ -29,18 +33,44 @@ object ContactCaller {
         return ContactCatalogManager.findUnique(raw)?.phoneNumber
     }
 
+    fun ambiguousNames(context: Context, query: String): List<String> {
+        if (!hasContactsPermission(context)) return emptyList()
+        if (ContactCatalogManager.snapshot().isEmpty()) {
+            ContactCatalogManager.refresh(context)
+        }
+        return ContactCatalogManager.findAmbiguousCandidates(query).map { it.displayName }
+    }
+
+    internal fun cleanDialableNumber(number: String): String? {
+        val trimmed = number.trim()
+        if (trimmed.isEmpty()) return null
+        val cleaned = buildString {
+            trimmed.forEachIndexed { index, ch ->
+                when {
+                    ch.isDigit() -> append(ch)
+                    ch == '+' && isEmpty() && index == 0 -> append(ch)
+                    ch == '*' || ch == '#' -> append(ch)
+                }
+            }
+        }
+        return cleaned.takeIf { it.count(Char::isDigit) >= 3 || (it.startsWith("*") && it.length >= 3) }
+    }
+
     fun dial(context: Context, query: String): Boolean {
-        val number = resolveNumber(context, query) ?: return false
-        context.startActivity(
-            Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(number)}"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-        return true
+        val resolved = resolveNumber(context, query) ?: return false
+        val dialable = cleanDialableNumber(resolved) ?: return false
+        val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", dialable, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     fun draftSms(context: Context, recipientQuery: String, messageBody: String?): Boolean {
-        val number = resolveNumber(context, recipientQuery) ?: return false
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
+        val resolved = resolveNumber(context, recipientQuery) ?: return false
+        val dialable = cleanDialableNumber(resolved) ?: return false
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", dialable, null)).apply {
             if (!messageBody.isNullOrBlank()) {
                 putExtra("sms_body", messageBody.trim())
             }

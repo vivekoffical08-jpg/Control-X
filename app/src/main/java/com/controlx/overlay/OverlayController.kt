@@ -40,7 +40,12 @@ class OverlayController(
     private val executionGuard: ExecutionGuard = ExecutionGuard.shared,
 ) {
     var onOverlayVisibilityChanged: ((Boolean) -> Unit)? = null
+    var onSystemVoiceFallbackRequested: (() -> Unit)? = null
 
+    var keepVisibleForSwitch: (() -> Boolean)? = null
+    private var switchingApps = false
+    private var triedSystemVoiceFallback = false
+    private var retryListening: Job? = null
     private val appContext = context.applicationContext
     private val manager = AssistantOverlayManager(context, executionGuard)
     private val voiceInput by lazy { VoiceInputManager(appContext) }
@@ -70,6 +75,11 @@ class OverlayController(
             cancelInteraction()
             startListening()
         }
+        manager.onSystemVoiceRequested = {
+            cancelInteraction()
+            triedSystemVoiceFallback = true
+            onSystemVoiceFallbackRequested?.invoke()
+        }
         manager.onAgentActionApproval = { approved ->
             pendingAgentConfirmation?.complete(approved)
         }
@@ -89,15 +99,37 @@ class OverlayController(
         }
     }
 
+    fun setCompact(compact: Boolean) = manager.setCompact(compact)
+
     fun show(): Boolean {
         if ((manager.needsOverlayPermission && !Settings.canDrawOverlays(appContext)) ||
             PaymentSafeModeMonitor.shared.isActive
         ) return false
         executionGuard.reset()
+        triedSystemVoiceFallback = false
         if (!manager.show()) return false
         onOverlayVisibilityChanged?.invoke(true)
         startListening()
         return true
+    }
+
+    fun submitExternalTranscript(command: String) {
+        val cleaned = command.trim()
+        if (cleaned.isEmpty()) return
+        scope.launch(Dispatchers.Main.immediate) {
+            manager.updateTranscript(cleaned, 0)
+            submitCommand(cleaned, fromVoice = true)
+        }
+    }
+
+    fun notifyVoiceFallbackUnavailable() {
+        scope.launch(Dispatchers.Main.immediate) {
+            manager.setState(OverlayState.IDLE)
+            manager.updateTranscript(
+                "No speech recognizer found on this device. Tap Type below to enter a command.",
+                0,
+            )
+        }
     }
 
     fun hide() {
@@ -127,13 +159,22 @@ class OverlayController(
         }
         manager.setState(OverlayState.LISTENING)
         manager.updateTranscript(previousAnswer ?: "Listening...", 0)
-        if (previousAnswer != null) {
+        if (switchingApps) {
+            followUpTimeout = scope.launch {
+                delay(12_000)
+                hide()
+            }
+        } else if (previousAnswer != null) {
             followUpTimeout = scope.launch {
                 delay(8_000)
                 voiceInput.stopListening()
                 manager.setState(OverlayState.IDLE)
             }
         }
+        recognize(previousAnswer)
+    }
+
+    private fun recognize(previousAnswer: String?) {
         voiceInput.startListening(
             onPartial = { text ->
                 scope.launch(Dispatchers.Main.immediate) {
@@ -148,13 +189,35 @@ class OverlayController(
             },
             onError = { error ->
                 scope.launch(Dispatchers.Main.immediate) {
+                    if (switchingApps && (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                        voiceInput.stopListening()
+                        retryListening = scope.launch {
+                            delay(350)
+                            if (switchingApps) recognize(previousAnswer)
+                        }
+                        return@launch
+                    }
+                    if (switchingApps) {
+                        hide()
+                        return@launch
+                    }
                     followUpTimeout?.cancel()
                     manager.setState(OverlayState.IDLE)
                     if (previousAnswer != null &&
                         (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
                     ) return@launch
+                    if (!triedSystemVoiceFallback &&
+                        com.controlx.input.RecognizerProvider.shouldTrySystemDialogFallback(error) &&
+                        onSystemVoiceFallbackRequested != null
+                    ) {
+                        triedSystemVoiceFallback = true
+                        manager.updateTranscript("Opening system voice input...", 0)
+                        onSystemVoiceFallbackRequested?.invoke()
+                        return@launch
+                    }
                     manager.updateTranscript(
-                        "Speech recognition failed (code $error). Type a command with the keyboard button.",
+                        "${com.controlx.input.RecognizerProvider.humanReadableError(error)} Tap Type below or Speak to retry.",
                         0,
                     )
                 }
@@ -184,7 +247,7 @@ class OverlayController(
         val request = com.controlx.router.AppRequest.parse(command)
         if (request != null) {
             val message = when {
-                request is com.controlx.router.AppRequest.Payment && manager.needsOverlayPermission ->
+                request is com.controlx.router.AppRequest.Payment && (manager.needsOverlayPermission || switchingApps) ->
                     "Open the Control X voice screen to prepare a payment."
                 request is com.controlx.router.AppRequest.Share &&
                     sensitiveActionPolicy.evaluate(request.text) is SensitiveActionDecision.Blocked ->
@@ -211,6 +274,7 @@ class OverlayController(
         manager.setState(OverlayState.PARSING)
         manager.updateTranscript("Processing: $command", 0)
 
+        if (tryAppSwitch(command)) return
         val started = System.nanoTime()
         val offlineAnswer = when (command.trim().trimEnd('?').lowercase()) {
             "what can you do", "help me use control x" ->
@@ -242,11 +306,13 @@ class OverlayController(
             is FastPathResult.Executed -> {
                 manager.setState(OverlayState.EXECUTING)
                 manager.updateTranscript("✓ ${result.message}", elapsed)
-                if (manager.needsOverlayPermission && Regex("""(?i)^play\b""").containsMatchIn(command) &&
-                    ControlAccessibilityService.isActive() &&
-                    backendAiClient.isConfigured()
+                val selectionQuery = result.youtubeSelectionQuery ?: command.takeIf {
+                    it.startsWith("play ", ignoreCase = true) && com.controlx.router.TargetedCommand.parse(it) == null
+                }?.substringAfter(' ')
+                if (manager.needsOverlayPermission && selectionQuery != null &&
+                    ControlAccessibilityService.isActive() && backendAiClient.isConfigured()
                 ) {
-                    runYouTubeSelectionIfAccessible(command, elapsed)
+                    runYouTubeSelectionIfAccessible(selectionQuery, elapsed)
                 }
                 delay(800)
                 dismiss()
@@ -259,12 +325,37 @@ class OverlayController(
         }
     }
 
+    private suspend fun tryAppSwitch(command: String): Boolean {
+        val target = com.controlx.router.AppSwitchCommand.target(command) ?: return false
+        val compact = keepVisibleForSwitch ?: return false
+        val app = withContext(Dispatchers.Default) {
+            if (AppCatalogManager.snapshot().isEmpty()) AppCatalogManager.refresh(appContext)
+            val key = com.controlx.platform.LocalCatalogMatcher.normalize(target)
+            AppCatalogManager.snapshot().filter { it.launchable }.singleOrNull {
+                it.packageName.equals(target, true) ||
+                    com.controlx.platform.LocalCatalogMatcher.normalize(it.label) == key
+            }
+        } ?: return false
+        val canContinue = spokenTurn && !app.canHandleUpi &&
+            !com.controlx.security.PaymentAppPolicy.matches(app.packageName) &&
+            appContext.getSharedPreferences("voice_style", Context.MODE_PRIVATE).getBoolean("follow_up", true)
+        switchingApps = canContinue && compact()
+        if (!runCatching { com.controlx.router.AppLauncher.launch(appContext, app.packageName) }.getOrDefault(false)) {
+            manager.updateTranscript("Could not open ${app.label}.", 0)
+            if (switchingApps) startListening(previousAnswer = "Could not open ${app.label}. Say another app name.")
+            return true
+        }
+        if (switchingApps) startListening(previousAnswer = "Say another app to open, or say stop listening.")
+        else hide()
+        return true
+    }
+
     private suspend fun handleWithBackendOrAgent(command: String, startedNs: Long) {
         if (!backendAiClient.isConfigured()) {
             val elapsed = (System.nanoTime() - startedNs) / 1_000_000
-            manager.setState(OverlayState.PARSING)
+            manager.setState(OverlayState.IDLE)
             manager.updateTranscript(
-                "✕ Command not recognized offline. Connect a Control X backend server in Settings for dynamic AI.",
+                "Offline mode: try 'Call Mom', 'Open WhatsApp and say hi', 'Search jazz on YouTube', 'Navigate home', or 'Set 5 minute timer'. Add an optional server URL in Setup & AI for Cloud AI.",
                 elapsed,
             )
             return
@@ -350,24 +441,15 @@ class OverlayController(
         output.speak(text, followUp)
     }
 
-    private suspend fun runYouTubeSelectionIfAccessible(command: String, elapsed: Long) {
+    private suspend fun runYouTubeSelectionIfAccessible(query: String, elapsed: Long) {
         manager.updateTranscript(
             "✓ Opening playback and selecting the first accessible match.",
             elapsed,
         )
-        val query = Regex("""(?i)^play\s+(.+)$""")
-            .find(command)
-            ?.groupValues
-            ?.get(1)
-            ?.trim()
-            .orEmpty()
         val mediaGoal =
             "In the currently open YouTube or browser media screen, search for $query, wait for results, and play the first clearly matching video or track."
         val agentResult = taskRunner.run(mediaGoal) { action ->
-            action.action.name != "TYPE" ||
-                !action.textInput.orEmpty().contains(
-                    Regex("""(?i)(password|pin|otp|cvv|secret)"""),
-                )
+            requestAgentActionApproval(action)
         }
         when (agentResult) {
             is TaskResult.Executed ->
@@ -407,6 +489,7 @@ class OverlayController(
     }
 
     private fun dismissImmediate() {
+        switchingApps = false
         previousQuestion = null
         previousAnswer = null
         manager.hide()
@@ -415,6 +498,7 @@ class OverlayController(
 
     private fun cancelInteraction() {
         commandJob?.cancel()
+        retryListening?.cancel()
         followUpTimeout?.cancel()
         followUpTimeout = null
         pendingAgentConfirmation?.complete(false)

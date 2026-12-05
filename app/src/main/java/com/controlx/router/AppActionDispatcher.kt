@@ -27,18 +27,20 @@ object AppActionDispatcher {
                     )
                 }
             } else {
-                val digits = number.filter { it.isDigit() }
-                if (digits.length >= 10) {
+                val waDigits = formatWhatsAppDigits(context, number)
+                if (waDigits.length >= 10) {
                     val uri = Uri.parse(
-                        "https://api.whatsapp.com/send?phone=$digits" +
+                        "https://api.whatsapp.com/send?phone=$waDigits" +
                             if (text.isNotEmpty()) "&text=${Uri.encode(text)}" else "",
                     )
-                    val directIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                        setPackage("com.whatsapp")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    if (tryStartActivity(context, directIntent)) {
-                        return FastPathResult.Executed("Opened WhatsApp chat for $recipient.", 0)
+                    for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                        val directIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                            setPackage(pkg)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (tryStartActivity(context, directIntent)) {
+                            return FastPathResult.Executed("Opened WhatsApp chat for $recipient.", 0)
+                        }
                     }
                 }
             }
@@ -58,10 +60,69 @@ object AppActionDispatcher {
             }
         }
 
-        if (AppLauncher.launch(context, "com.whatsapp")) {
-            return FastPathResult.Executed("Opened WhatsApp.", 0)
+        if (AppLauncher.launch(context, "com.whatsapp") || AppLauncher.launch(context, "com.whatsapp.w4b")) {
+            val detail = if (!recipient.isNullOrEmpty() && !ContactCaller.hasContactsPermission(context)) {
+                "Opened WhatsApp. Grant Contacts to auto-select $recipient."
+            } else if (text.isEmpty()) {
+                "Opened WhatsApp. Say e.g. 'open WhatsApp and type hello' to prefill a message."
+            } else {
+                "Opened WhatsApp."
+            }
+            return FastPathResult.Executed(detail, 0)
         }
         return FastPathResult.Error("WhatsApp is not installed on this device.")
+    }
+
+    private fun formatWhatsAppDigits(context: Context, number: String): String {
+        val raw = number.trim()
+        val digits = raw.filter { it.isDigit() }
+        if (raw.startsWith("+") || digits.length > 10) return digits
+        if (digits.length == 10) {
+            val iso = runCatching {
+                val tm = context.getSystemService(android.telephony.TelephonyManager::class.java)
+                tm?.networkCountryIso?.lowercase().orEmpty()
+                    .ifEmpty { java.util.Locale.getDefault().country.lowercase() }
+            }.getOrDefault("")
+            val countryDial = when (iso) {
+                "in" -> "91"
+                "us", "ca" -> "1"
+                "gb" -> "44"
+                "au" -> "61"
+                else -> ""
+            }
+            if (countryDial.isNotEmpty()) return countryDial + digits
+        }
+        return digits
+    }
+
+    fun shareTextInApp(
+        context: Context,
+        appQuery: String,
+        text: String,
+    ): FastPathResult {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return FastPathResult.Error("Say what message or text you want to send.")
+        if (AppCatalogManager.snapshot().isEmpty()) {
+            AppCatalogManager.refresh(context)
+        }
+        val matched = AppCatalogManager.findLaunchable(appQuery)
+            ?: return FastPathResult.Error("Could not find installed app '$appQuery'.")
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, cleanText)
+            setPackage(matched.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (tryStartActivity(context, intent)) {
+            return FastPathResult.Executed("Opened ${matched.label} with your text.", 0)
+        }
+        if (AppLauncher.launch(context, matched.packageName)) {
+            return FastPathResult.Executed(
+                "Opened ${matched.label}. Enable Screen Automation in Settings to type directly inside this app.",
+                0,
+            )
+        }
+        return FastPathResult.Error("${matched.label} could not open that request.")
     }
 
     fun searchInApp(
@@ -204,11 +265,13 @@ object AppActionDispatcher {
             MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA
         }
         val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return if (tryStartActivity(context, intent)) {
-            FastPathResult.Executed(if (video) "Video camera opened." else "Camera opened.", 0)
-        } else {
-            FastPathResult.Error("Unable to open device camera.")
+        if (tryStartActivity(context, intent)) {
+            return FastPathResult.Executed(if (video) "Video camera opened." else "Camera opened.", 0)
         }
+        if (!video && AppLauncher.launch(context, "Camera")) {
+            return FastPathResult.Executed("Camera opened.", 0)
+        }
+        return FastPathResult.Error("Unable to open device camera.")
     }
 
     fun createCalendarEvent(

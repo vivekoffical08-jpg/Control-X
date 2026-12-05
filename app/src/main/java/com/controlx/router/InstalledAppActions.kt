@@ -47,6 +47,7 @@ internal object InstalledAppActions {
         return when (request) {
             is AppRequest.Help -> buildList {
                 add("Open ${app.label}")
+                if (app.canPlayMedia) add("Play <song> in ${app.label}")
                 if (app.canSearch) add("Search <words> in ${app.label}")
                 if (app.canShareText) add("Share <text> via ${app.label}")
                 if (app.canHandleUpi) add("Enable UPI drafts in Settings to use this payment app")

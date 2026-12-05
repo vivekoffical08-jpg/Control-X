@@ -29,8 +29,10 @@ class WakePhraseWindow(context: Context) {
                 },
                 onError = { error ->
                     when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> retry()
-                        else -> finish(false, "On-device listening unavailable (code $error). Use Open assistant.")
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> retry()
+                        else -> finish(false, RecognizerProvider.humanReadableError(error) + " Tap Ask Control X.")
                     }
                 },
             )

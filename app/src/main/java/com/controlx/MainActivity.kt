@@ -1,13 +1,5 @@
 package com.controlx
 
-import com.controlx.assistant.AssistTriggerActivity
-import com.controlx.overlay.VoiceAccent
-import com.controlx.overlay.VoiceWave
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Switch
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.systemBarsPadding
 import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.content.ClipData
@@ -21,48 +13,74 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import com.controlx.accessibility.ControlAccessibilityService
+import com.controlx.assistant.AssistTriggerActivity
 import com.controlx.domain.FastPathResult
+import com.controlx.input.WakePhraseWindow
 import com.controlx.overlay.OverlayController
 import com.controlx.overlay.OverlayControllerService
+import com.controlx.overlay.VoiceAccent
+import com.controlx.overlay.VoiceWave
+import com.controlx.platform.AppCatalogManager
+import com.controlx.platform.BackendConnectResult
 import com.controlx.platform.CommandApiClient
 import com.controlx.platform.ContactCatalogManager
+import com.controlx.platform.InventorySyncResult
 import com.controlx.platform.PermissionRepository
 import com.controlx.platform.PermissionSnapshot
+import com.controlx.router.FastPathRouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,9 +103,15 @@ class MainActivity : ComponentActivity() {
             contactsGranted = false,
         ),
     )
-    private val wakeWindow by lazy { com.controlx.input.WakePhraseWindow(this) }
+    private val wakeWindow by lazy { WakePhraseWindow(this) }
     private var wakeStatus by mutableStateOf("")
     private var wakeActive by mutableStateOf(false)
+    private var overlayController: OverlayController? = null
+    private val commandApiClient by lazy { CommandApiClient(this) }
+    private var startupCrash by mutableStateOf(
+        (application as? ControlXApplication)
+            ?.let { ControlXApplication.readLastCrash(it) },
+    )
 
     private fun stopWakeWindow() {
         wakeWindow.stop()
@@ -100,13 +124,6 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private var overlayController: OverlayController? = null
-    private val commandApiClient by lazy { CommandApiClient(this) }
-    private var startupCrash by mutableStateOf(
-        (application as? ControlXApplication)
-            ?.let { ControlXApplication.readLastCrash(it) },
-    )
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ControlAccessibilityService.syncAutoDisableOnPayment(this)
@@ -114,14 +131,17 @@ class MainActivity : ComponentActivity() {
             setContent {
                 MaterialTheme(
                     colorScheme = darkColorScheme(
-                        primary = Color(0xFF7DD3FC),
+                        primary = Color(0xFF38BDF8),
                         secondary = Color(0xFFA78BFA),
-                        background = Color(0xFF090C12),
-                        surface = Color(0xFF111827),
+                        background = Color(0xFF070B14),
+                        surface = Color(0xFF0F172A),
                         error = Color(0xFFF87171),
                     ),
                 ) {
-                    Surface(modifier = Modifier.fillMaxSize()) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = Color(0xFF070B14),
+                    ) {
                         PermissionDashboard(
                             permissions = permissions,
                             startupCrash = startupCrash,
@@ -131,7 +151,7 @@ class MainActivity : ComponentActivity() {
                             onWakeToggle = {
                                 if (wakeActive) stopWakeWindow() else {
                                     wakeActive = true
-                                    wakeStatus = "Say Hey Control X within 60 seconds."
+                                    wakeStatus = "Say \"Hey Control X\" within 60 seconds."
                                     wakeWindow.start { matched, message ->
                                         wakeActive = false
                                         wakeStatus = message
@@ -156,26 +176,19 @@ class MainActivity : ComponentActivity() {
                             },
                             onLoadServerUrl = { commandApiClient.getEffectiveBaseUrl() },
                             onConnectBackend = { serverUrl ->
-                                val configured = commandApiClient.configureServerUrl(serverUrl)
-                                if (!configured) return@PermissionDashboard "Invalid server URL"
-                                if (!commandApiClient.isConfigured()) {
-                                    return@PermissionDashboard "Server URL needed"
-                                }
-                                val registered = runCatching {
-                                    commandApiClient.ensureDeviceToken() != null
-                                }.getOrDefault(false)
-                                if (registered) "Connected" else "Connection failed"
+                                commandApiClient.connectAndDiagnose(serverUrl)
                             },
                             onResetBackend = { commandApiClient.clearConfiguration() },
                             onHasDeviceSession = { commandApiClient.hasDeviceToken() },
                             onAutoEnsureSession = {
                                 if (!commandApiClient.isConfigured()) {
-                                    "Server URL needed"
+                                    BackendConnectResult(
+                                        connected = false,
+                                        statusLabel = "Offline ready",
+                                        detailMessage = "Core phone, app, calling & WhatsApp commands work without a server.",
+                                    )
                                 } else {
-                                    val ok = runCatching {
-                                        commandApiClient.ensureDeviceToken() != null
-                                    }.getOrDefault(false)
-                                    if (ok) "Connected" else "Offline / unreachable"
+                                    commandApiClient.connectAndDiagnose()
                                 }
                             },
                             onLoadAutoDisablePayment = {
@@ -198,8 +211,11 @@ class MainActivity : ComponentActivity() {
                                 commandApiClient.setInventoryUploadEnabled(enabled)
                                 enabled
                             },
-                            onScanInventory = { commandApiClient.scanInstalledApps().size },
-                            onSyncInventory = { commandApiClient.syncAppInventory() },
+                            onScanInventory = {
+                                AppCatalogManager.refresh(this)
+                                commandApiClient.scanInstalledApps().size
+                            },
+                            onSyncInventory = { commandApiClient.syncAppInventoryDetailed() },
                             onLoadFloatingBubble = {
                                 commandApiClient.floatingBubbleEnabled()
                             },
@@ -246,6 +262,9 @@ class MainActivity : ComponentActivity() {
             }.getOrNull()
             if (snapshot != null) {
                 ContactCatalogManager.refresh(this@MainActivity)
+                if (AppCatalogManager.snapshot().isEmpty()) {
+                    AppCatalogManager.refresh(this@MainActivity)
+                }
                 withContext(Dispatchers.Main) {
                     permissions = snapshot
                 }
@@ -271,39 +290,55 @@ private fun PermissionDashboard(
     onPaymentPause: () -> Unit,
     onClearCrash: () -> Unit,
     onLoadServerUrl: () -> String,
-    onConnectBackend: (String) -> String,
+    onConnectBackend: (String) -> BackendConnectResult,
     onResetBackend: () -> Boolean,
     onHasDeviceSession: () -> Boolean,
-    onAutoEnsureSession: () -> String,
+    onAutoEnsureSession: () -> BackendConnectResult,
     onLoadAutoDisablePayment: () -> Boolean,
     onToggleAutoDisablePayment: (Boolean) -> Boolean,
     onDisableAccessibilityNow: () -> Boolean,
     onLoadInventoryConfiguration: () -> Boolean,
     onSetInventoryUpload: (Boolean) -> Boolean,
     onScanInventory: () -> Int,
-    onSyncInventory: () -> Boolean,
+    onSyncInventory: () -> InventorySyncResult,
     onLoadFloatingBubble: () -> Boolean,
     onToggleFloatingBubble: (Boolean) -> Boolean,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val style = remember { context.getSharedPreferences("voice_style", android.content.Context.MODE_PRIVATE) }
+    val style = remember {
+        context.getSharedPreferences("voice_style", android.content.Context.MODE_PRIVATE)
+    }
     var accent by remember { mutableStateOf(VoiceAccent.selected(context)) }
     var upiDrafts by remember { mutableStateOf(style.getBoolean("upi_drafts", false)) }
     var followUp by remember { mutableStateOf(style.getBoolean("follow_up", true)) }
-    var settingsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var paymentMessage by remember { mutableStateOf("") }
-    val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        onPermissionsChanged()
-    }
+    val roleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { onPermissionsChanged() }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+        onResult = { onPermissionsChanged() },
+    )
+
     var diagnosticCommand by remember { mutableStateOf("") }
-    var diagnosticResult by remember { mutableStateOf("Enter a Fast-Path command.") }
+    var diagnosticResult by remember {
+        mutableStateOf("Tap a suggestion or type any command to run immediately.")
+    }
     var serverUrl by remember { mutableStateOf("") }
-    var backendStatus by remember { mutableStateOf("Checking...") }
+    var backendStatus by remember { mutableStateOf("Offline ready") }
+    var backendDetail by remember {
+        mutableStateOf("Optional — voice commands, apps, calls & WhatsApp run locally.")
+    }
+    var backendConnected by remember { mutableStateOf(false) }
     var autoDisablePayment by remember { mutableStateOf(true) }
     var accessibilityActionMessage by remember { mutableStateOf<String?>(null) }
     var inventoryUploadEnabled by remember { mutableStateOf(false) }
-    var inventoryStatus by remember { mutableStateOf("Local scan not run") }
+    var inventoryStatus by remember { mutableStateOf("Scanning apps...") }
+    var inventoryDetail by remember {
+        mutableStateOf("App discovery works locally on this phone.")
+    }
     var floatingBubbleEnabled by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -311,139 +346,414 @@ private fun PermissionDashboard(
         serverUrl = withContext(Dispatchers.IO) { onLoadServerUrl() }
         autoDisablePayment = withContext(Dispatchers.IO) { onLoadAutoDisablePayment() }
         floatingBubbleEnabled = withContext(Dispatchers.IO) { onLoadFloatingBubble() }
-        val alreadyRegistered = withContext(Dispatchers.IO) { onHasDeviceSession() }
-        backendStatus = if (serverUrl.isBlank()) {
-            "Server URL needed"
-        } else if (alreadyRegistered) {
-            "Connected"
+        if (serverUrl.isBlank()) {
+            backendConnected = false
+            backendStatus = "Offline ready"
+            backendDetail = "Optional — core phone actions work without a backend URL."
         } else {
-            withContext(Dispatchers.IO) { onAutoEnsureSession() }
+            val diag = withContext(Dispatchers.IO) { onAutoEnsureSession() }
+            backendConnected = diag.connected
+            backendStatus = diag.statusLabel
+            backendDetail = diag.detailMessage
         }
         inventoryUploadEnabled = withContext(Dispatchers.IO) { onLoadInventoryConfiguration() }
         val scanned = withContext(Dispatchers.IO) { onScanInventory() }
-        inventoryStatus = "$scanned apps found locally"
         if (inventoryUploadEnabled && serverUrl.isNotBlank()) {
-            val synced = withContext(Dispatchers.IO) { onSyncInventory() }
-            if (synced) inventoryStatus = "$scanned apps inventory uploaded"
+            val sync = withContext(Dispatchers.IO) { onSyncInventory() }
+            inventoryStatus = sync.statusLabel
+            inventoryDetail = sync.detailMessage
+        } else {
+            inventoryStatus = "$scanned apps ready"
+            inventoryDetail = if (serverUrl.isBlank()) {
+                "Indexed offline for instant app launching and sharing."
+            } else {
+                "Local catalog ready. Tap Enable Cloud Sync to back up."
+            }
         }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-        onResult = { onPermissionsChanged() },
-    )
-    val enabledForOverlay = permissions.microphoneGranted && permissions.overlayGranted
+    val openAssistantPicker = {
+        val roles = if (Build.VERSION.SDK_INT >= 29) {
+            context.getSystemService(android.app.role.RoleManager::class.java)
+        } else null
+        val picker = if (Build.VERSION.SDK_INT >= 29 &&
+            roles?.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) == true
+        ) {
+            roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT)
+        } else null
+        val routes = listOfNotNull(
+            picker,
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        routes.firstOrNull { runCatching { roleLauncher.launch(it); true }.isSuccess }
+        Unit
+    }
+
+    val runQuickCommand: (String) -> Unit = { cmd ->
+        diagnosticCommand = cmd
+        scope.launch(Dispatchers.Default) {
+            val result = FastPathRouter(context).route(cmd)
+            val msg = when (result) {
+                is FastPathResult.Executed -> "Executed: ${result.message} (${result.latencyMs} ms)"
+                FastPathResult.Unhandled -> "Not a local Fast-Path action. Use Ask Control X for Cloud AI."
+                is FastPathResult.Error -> result.reason
+            }
+            withContext(Dispatchers.Main) { diagnosticResult = msg }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF090C12))
+            .background(Color(0xFF070B14))
             .systemBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Control X", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FilterChip(selected = !settingsOpen, onClick = { settingsOpen = false }, label = { Text("Voice") })
-            FilterChip(selected = settingsOpen, onClick = { settingsOpen = true }, label = { Text("Settings") })
+        // Header & status strip
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        "Control X",
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF8FAFC),
+                    )
+                    Text(
+                        "Voice & fast app automation",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF94A3B8),
+                    )
+                }
+                StatusBadge(
+                    label = if (!permissions.accessibilityGranted) "UPI SAFE" else "SCREEN AGENT",
+                    positive = !permissions.accessibilityGranted,
+                )
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusBadge(
+                    label = if (permissions.microphoneGranted) "MIC READY" else "MIC NEEDED",
+                    positive = permissions.microphoneGranted,
+                )
+                StatusBadge(
+                    label = if (permissions.contactsGranted) "CALLS READY" else "CONTACTS OFF",
+                    positive = permissions.contactsGranted,
+                )
+                StatusBadge(
+                    label = backendStatus.uppercase(),
+                    positive = backendConnected || serverUrl.isBlank(),
+                )
+            }
         }
+
+        // Clean 2-tab pill switcher
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF0F172A))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(false to "Voice Home", true to "Setup & AI").forEach { (isSettingsTab, title) ->
+                val selected = settingsOpen == isSettingsTab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (selected) Color(accent.color).copy(alpha = 0.22f)
+                            else Color.Transparent,
+                        )
+                        .clickable { settingsOpen = isSettingsTab }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = title,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) Color(accent.color) else Color(0xFF94A3B8),
+                    )
+                }
+            }
+        }
+
         if (!settingsOpen) {
-            Column(modifier = Modifier.fillMaxWidth().background(
-                androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xff283849), Color(0xff19192e))),
-                RoundedCornerShape(28.dp)).padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Voice assistant", style = MaterialTheme.typography.headlineMedium)
-                androidx.compose.runtime.key(accent) {
-                    AndroidView(factory = { VoiceWave(it, accent.color) },
-                        modifier = Modifier.fillMaxWidth().height(84.dp),
-                        update = { it.listening = wakeActive })
-                }
-                Button(onClick = onLaunchOverlay, modifier = Modifier.fillMaxWidth(),
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = Color(accent.color), contentColor = Color(0xff101522))) {
-                    Text("Ask Control X")
-                }
-                if (permissions.microphoneGranted) {
-                    androidx.compose.material3.TextButton(onClick = onWakeToggle) {
-                        Text(if (wakeActive) "Stop wake phrase" else "Listen for Hey Control X")
+            // Setup Nudge when Mic or Contacts not yet granted
+            if (!permissions.microphoneGranted || !permissions.contactsGranted) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF172554)),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Quick permission setup",
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF8FAFC),
+                        )
+                        Text(
+                            "Grant Microphone for voice commands and Contacts to call or WhatsApp friends by name.",
+                            color = Color(0xFFCBD5E1),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    permissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.RECORD_AUDIO,
+                                            Manifest.permission.READ_CONTACTS,
+                                        ),
+                                    )
+                                },
+                            ) {
+                                Text("GRANT MIC & CONTACTS")
+                            }
+                        }
                     }
                 }
-                if (wakeStatus.isNotEmpty()) Text(wakeStatus)
             }
-            ControlCard(title = "Installed app actions", subtitle = "Ask “What can I do in Maps?” or say “Share hello via WhatsApp”.") {
+
+            // Hero Voice Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, Color(accent.color).copy(alpha = 0.35f)),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF16243D), Color(0xFF111827), Color(0xFF0E1D2F)),
+                            ),
+                        )
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Voice Assistant",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF8FAFC),
+                        )
+                        StatusBadge(
+                            label = if (floatingBubbleEnabled) "BUBBLE ON" else "BUBBLE OFF",
+                            positive = floatingBubbleEnabled,
+                        )
+                    }
+                    key(accent) {
+                        AndroidView(
+                            factory = { VoiceWave(it, accent.color) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(72.dp),
+                            update = { it.listening = wakeActive },
+                        )
+                    }
+                    Button(
+                        onClick = onLaunchOverlay,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(accent.color),
+                            contentColor = Color(0xFF090D16),
+                        ),
+                    ) {
+                        Text("ASK CONTROL X", fontWeight = FontWeight.Bold)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = permissions.microphoneGranted,
+                            onClick = onWakeToggle,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(if (wakeActive) "Stop Hey CX" else "Listen: Hey Control X")
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = {
+                                if (!floatingBubbleEnabled && !permissions.overlayGranted) {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:${context.packageName}"),
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                } else {
+                                    scope.launch(Dispatchers.IO) {
+                                        val updated = onToggleFloatingBubble(!floatingBubbleEnabled)
+                                        withContext(Dispatchers.Main) {
+                                            floatingBubbleEnabled = updated
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                when {
+                                    !permissions.overlayGranted -> "Allow Bubble"
+                                    floatingBubbleEnabled -> "Bubble: ON"
+                                    else -> "Bubble: OFF"
+                                },
+                            )
+                        }
+                    }
+                    if (wakeStatus.isNotEmpty()) {
+                        Text(wakeStatus, color = Color(0xFF7DD3FC), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            // Try Quick Commands + Type Tester Card
+            ControlCard(
+                title = "Quick commands",
+                subtitle = "Works offline right now — tap any example or type below",
+            ) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        "open WhatsApp and say hi",
+                        "call Mom",
+                        "search jazz on YouTube",
+                        "navigate to airport",
+                        "take a photo",
+                        "set timer for 5 minutes",
+                        "turn on flashlight",
+                    ).forEach { example ->
+                        FilterChip(
+                            selected = diagnosticCommand == example,
+                            onClick = { runQuickCommand(example) },
+                            label = { Text(example) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    value = diagnosticCommand,
+                    onValueChange = { diagnosticCommand = it },
+                    singleLine = true,
+                    label = { Text("Try a voice or text command") },
+                    placeholder = { Text("open WhatsApp and type hello") },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        enabled = diagnosticCommand.isNotBlank(),
+                        onClick = { runQuickCommand(diagnosticCommand) },
+                    ) { Text("RUN COMMAND") }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = onLaunchOverlay,
+                    ) { Text("SPEAK INSTEAD") }
+                }
+                Text(diagnosticResult, color = Color(0xFF7DD3FC), style = MaterialTheme.typography.bodySmall)
+            }
+
+            // Installed App Explorer
+            ControlCard(
+                title = "Installed app actions",
+                subtitle = "Ask \"What can I do in Maps?\" or \"Share hello via WhatsApp\"",
+            ) {
                 var filter by remember { mutableStateOf("") }
-                val apps by com.controlx.platform.AppCatalogManager.apps.collectAsState()
-                OutlinedTextField(value = filter, onValueChange = { filter = it }, singleLine = true,
-                    label = { Text("Find an installed app") }, modifier = Modifier.fillMaxWidth())
-                if (filter.isNotBlank()) {
-                    val matches = apps.filter { it.launchable && it.label.contains(filter.trim(), true) }
-                    if (matches.isEmpty()) Text("No matching app")
-                    matches.take(8).forEach { app ->
-                        Text(app.label + " · " + listOfNotNull("Open",
-                            "Search".takeIf { app.canSearch }, "Share text".takeIf { app.canShareText },
-                            "UPI draft".takeIf { app.canHandleUpi && upiDrafts }).joinToString(" · "))
+                val apps by AppCatalogManager.apps.collectAsState()
+                OutlinedTextField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    singleLine = true,
+                    label = { Text("Search installed apps (${apps.count { it.launchable }} ready)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val matches = if (filter.isBlank()) {
+                    apps.filter { it.launchable && (it.canPlayMedia || it.canSearch || it.canShareText) }.take(5)
+                } else {
+                    apps.filter { it.launchable && it.label.contains(filter.trim(), true) }.take(8)
+                }
+                if (matches.isEmpty()) {
+                    Text(
+                        if (filter.isBlank()) "Scanning apps..." else "No matching app found",
+                        color = Color(0xFF94A3B8),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    matches.forEach { app ->
+                        val capabilities = listOfNotNull(
+                            "Open",
+                            "Play".takeIf { app.canPlayMedia },
+                            "Search".takeIf { app.canSearch },
+                            "Share".takeIf { app.canShareText },
+                            "UPI draft".takeIf { app.canHandleUpi && upiDrafts },
+                        ).joinToString(" · ")
+                        Text(
+                            "${app.label} — $capabilities",
+                            color = Color(0xFFE2E8F0),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
-            ControlCard(title = "Personalize", subtitle = "Voice appearance and conversation") {
+
+            // Personalize Card
+            ControlCard(title = "Voice appearance", subtitle = "Choose accent color & conversation behavior") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     VoiceAccent.entries.forEach { tone ->
-                        FilterChip(selected = accent == tone, onClick = {
-                            accent = tone
-                            style.edit().putString("accent", tone.name).apply()
-                        }, label = { Text(tone.label, color = Color(tone.color)) })
+                        FilterChip(
+                            selected = accent == tone,
+                            onClick = {
+                                accent = tone
+                                style.edit().putString("accent", tone.name).apply()
+                            },
+                            label = { Text(tone.label, color = Color(tone.color)) },
+                        )
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Listen for a follow-up", modifier = Modifier.weight(1f))
-                    Switch(checked = followUp, onCheckedChange = {
-                        followUp = it
-                        style.edit().putBoolean("follow_up", it).apply()
-                    })
+                    Text("Listen for follow-up questions", modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                    Switch(
+                        checked = followUp,
+                        onCheckedChange = {
+                            followUp = it
+                            style.edit().putBoolean("follow_up", it).apply()
+                        },
+                    )
                 }
             }
+            return@Column
         }
-        ControlCard(title = "Power button", subtitle = "Hold to speak on supported phones") {
-            PermissionRow("Default digital assistant", permissions.digitalAssistantGranted) {
-                val roles = if (Build.VERSION.SDK_INT >= 29)
-                    context.getSystemService(android.app.role.RoleManager::class.java) else null
-                val picker = if (Build.VERSION.SDK_INT >= 29 &&
-                    roles?.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) == true)
-                    roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT) else null
-                val routes = listOfNotNull(picker, Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
-                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS), Intent(Settings.ACTION_SETTINGS))
-                routes.firstOrNull { runCatching { roleLauncher.launch(it) }.isSuccess }
-            }
-            Text("In phone Settings, search for “power button” and select the assistant for press and hold. Your phone controls the hold duration.")
-            androidx.compose.material3.TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }) { Text("Open phone settings") }
-        }
-        ControlCard(title = "Before a payment", subtitle = "Review and authorize payments in your UPI app") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Allow UPI payment drafts", modifier = Modifier.weight(1f))
-                Switch(checked = upiDrafts, onCheckedChange = {
-                    upiDrafts = it
-                    style.edit().putBoolean("upi_drafts", it).apply()
-                })
-            }
-            if (upiDrafts) Text("Type: pay <rupees> to <UPI ID> using <app name>.")
-            Button(onClick = {
-                onPaymentPause()
-                floatingBubbleEnabled = false
-                paymentMessage = "Floating tools stopped. If Accessibility is still enabled, turn Control X off in phone Settings."
-            }) { Text("Stop floating tools") }
-            if (paymentMessage.isNotEmpty()) {
-                Text(paymentMessage)
-                if (permissions.overlayGranted) {
-                    androidx.compose.material3.TextButton(onClick = {
-                        context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:${context.packageName}")))
-                    }) { Text("Manage display over other apps") }
-                }
-            }
-        }
-        if (!settingsOpen) return@Column
 
+        // =================== SETUP & AI TAB ===================
         if (!startupCrash.isNullOrBlank()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -462,9 +772,7 @@ private fun PermissionDashboard(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             context.getSystemService(ClipboardManager::class.java)
-                                ?.setPrimaryClip(
-                                    ClipData.newPlainText("Control X crash log", startupCrash),
-                                )
+                                ?.setPrimaryClip(ClipData.newPlainText("Control X crash log", startupCrash))
                         }) { Text("COPY LOG") }
                         Button(onClick = onClearCrash) { Text("CLEAR") }
                     }
@@ -472,14 +780,60 @@ private fun PermissionDashboard(
             }
         }
 
+        // 1. Activation & Power Button Guide
         ControlCard(
-            title = "Core assistant permissions",
-            subtitle = "Voice, intents, apps, calls & AI work without Accessibility",
+            title = "Activation & power button",
+            subtitle = "How to open Control X over any screen",
+            status = if (permissions.digitalAssistantGranted) "Assistant Ready" else "Needs Setup",
+            positiveStatus = permissions.digitalAssistantGranted,
         ) {
-            PermissionRow("Microphone", permissions.microphoneGranted) {
+            Text(
+                "Note: Triple-pressing the power button is locked by Android for Emergency SOS / Camera. To open with the power button: set Control X as Default Digital Assistant below, then enable \"Hold power button for assistant\" in Phone Gestures.",
+                color = Color(0xFFCBD5E1),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            PermissionRow(
+                "Default Digital Assistant (Power-hold / corner swipe)",
+                permissions.digitalAssistantGranted,
+                openAssistantPicker,
+            )
+            Text(
+                "Also available anytime without Accessibility: Floating CX Bubble, Quick Settings tile, \"Ask Control X\" notification, or long-pressing the Control X app icon.",
+                color = Color(0xFF94A3B8),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+                ) { Text("PHONE GESTURES") }
+                Button(
+                    modifier = Modifier.weight(1f),
+                    enabled = permissions.overlayGranted,
+                    onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            val updated = onToggleFloatingBubble(!floatingBubbleEnabled)
+                            withContext(Dispatchers.Main) { floatingBubbleEnabled = updated }
+                        }
+                    },
+                ) {
+                    Text(if (floatingBubbleEnabled) "BUBBLE: ON" else "BUBBLE: OFF")
+                }
+            }
+        }
+
+        // 2. Core Permissions
+        ControlCard(
+            title = "Permissions",
+            subtitle = "Voice, calling, apps & intents run with Accessibility OFF",
+        ) {
+            PermissionRow("Microphone (Voice commands)", permissions.microphoneGranted) {
                 permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
             }
-            PermissionRow("Display over other apps (floating tools only)", permissions.overlayGranted) {
+            PermissionRow("Contacts (Call & WhatsApp by name)", permissions.contactsGranted) {
+                permissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+            }
+            PermissionRow("Display over other apps (Floating CX Bubble)", permissions.overlayGranted) {
                 context.startActivity(
                     Intent(
                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -487,18 +841,12 @@ private fun PermissionDashboard(
                     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
-            PermissionRow("Notifications", permissions.notificationsGranted) {
+            PermissionRow("Notifications (Ask Control X trigger)", permissions.notificationsGranted) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
                 }
             }
-            PermissionRow("Contacts (for calls & SMS drafts)", permissions.contactsGranted) {
-                permissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
-            }
-            if (enabledForOverlay && permissions.accessibilityGranted) {
-                Button(onClick = { OverlayControllerService.start(context) }) { Text("Open screen automation overlay") }
-            }
-            PermissionRow("Write settings", permissions.writeSettingsGranted) {
+            PermissionRow("Write settings (Brightness / system)", permissions.writeSettingsGranted) {
                 context.startActivity(
                     Intent(
                         Settings.ACTION_MANAGE_WRITE_SETTINGS,
@@ -506,7 +854,7 @@ private fun PermissionDashboard(
                     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
-            PermissionRow("Battery exemption", permissions.batteryOptimizationIgnored) {
+            PermissionRow("Battery exemption (Stay active)", permissions.batteryOptimizationIgnored) {
                 val direct = runCatching {
                     context.startActivity(
                         Intent(
@@ -523,37 +871,53 @@ private fun PermissionDashboard(
                     )
                 }
             }
-            PermissionRow("Device Admin (lock without Accessibility)", permissions.deviceAdminActive) {
+            PermissionRow("Device Admin (Lock screen safely)", permissions.deviceAdminActive) {
                 val component = android.content.ComponentName(
                     context,
                     com.controlx.admin.ControlXDeviceAdminReceiver::class.java,
                 )
-                val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-                    putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, component)
-                    putExtra(
-                        DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                        "Control X uses Device Admin only to lock the screen without Accessibility.",
-                    )
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
+                context.startActivity(
+                    Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                        putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, component)
+                        putExtra(
+                            DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                            "Control X uses Device Admin only to lock the screen without Accessibility.",
+                        )
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                )
             }
-            Text(
-                "Power-hold activation depends on your OEM Default Assistant menu. You can also toggle the floating CX bubble below, tap Ask Control X in the notification shade, or pin the app shortcut.",
-                color = Color(0xFF94A3B8),
-            )
         }
 
+        // 3. Payment Safety & Optional Screen Automation
         ControlCard(
-            title = "Optional screen automation",
+            title = "Payments & optional screen agent",
             subtitle = "Google Pay & UPI compatibility",
-            status = if (permissions.accessibilityGranted) "Active" else "Off",
+            status = if (permissions.accessibilityGranted) "Active" else "Off (UPI Safe)",
             positiveStatus = !permissions.accessibilityGranted,
         ) {
             Text(
-                "Leave OFF for daily use so sideloaded builds do not trigger Google Pay or banking blocks. Enable only when you want in-app tapping or scrolling.",
+                "Keep Accessibility OFF for daily use so sideloaded builds do not block Google Pay or UPI apps. Enable only for on-screen scrolling/tapping.",
                 color = Color(0xFF94A3B8),
+                style = MaterialTheme.typography.bodySmall,
             )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Allow UPI payment drafts", modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                Switch(
+                    checked = upiDrafts,
+                    onCheckedChange = {
+                        upiDrafts = it
+                        style.edit().putBoolean("upi_drafts", it).apply()
+                    },
+                )
+            }
+            if (upiDrafts) {
+                Text(
+                    "Say or type: pay <rupees> to <UPI ID> using <app name>",
+                    color = Color(0xFF7DD3FC),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (permissions.accessibilityGranted) {
                     Button(
@@ -561,7 +925,7 @@ private fun PermissionDashboard(
                         onClick = {
                             val stopped = onDisableAccessibilityNow()
                             accessibilityActionMessage = if (stopped) {
-                                "Requested that Control X turn off screen automation."
+                                "Accessibility disabled."
                             } else {
                                 "Opening Accessibility settings."
                             }
@@ -574,7 +938,7 @@ private fun PermissionDashboard(
                         },
                     ) { Text("DISABLE NOW") }
                 } else {
-                    Button(
+                    OutlinedButton(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             context.startActivity(
@@ -584,42 +948,58 @@ private fun PermissionDashboard(
                         },
                     ) { Text("ENABLE OPTIONAL") }
                 }
-                Button(
+                OutlinedButton(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         scope.launch(Dispatchers.IO) {
                             val updated = onToggleAutoDisablePayment(!autoDisablePayment)
-                            withContext(Dispatchers.Main) {
-                                autoDisablePayment = updated
-                            }
+                            withContext(Dispatchers.Main) { autoDisablePayment = updated }
                         }
                     },
                 ) {
                     Text(if (autoDisablePayment) "AUTO-OFF: ON" else "AUTO-OFF: OFF")
                 }
             }
-            accessibilityActionMessage?.let { msg ->
-                Text(msg, color = Color(0xFF7DD3FC))
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    onPaymentPause()
+                    floatingBubbleEnabled = false
+                    paymentMessage = "Floating tools stopped for payment safety."
+                },
+            ) { Text("STOP ALL FLOATING TOOLS NOW") }
+            accessibilityActionMessage?.let {
+                Text(it, color = Color(0xFF7DD3FC), style = MaterialTheme.typography.bodySmall)
+            }
+            if (paymentMessage.isNotEmpty()) {
+                Text(paymentMessage, color = Color(0xFF4ADE80), style = MaterialTheme.typography.bodySmall)
             }
         }
 
+        // 4. Optional Cloud AI (NVIDIA Nemotron)
         ControlCard(
-            title = "Cloud AI & device sync",
-            subtitle = "NVIDIA Nemotron runs on backend — no user API key needed",
+            title = "Optional Cloud AI (NVIDIA Nemotron)",
+            subtitle = "Not required for offline voice & app actions",
             status = backendStatus,
-            positiveStatus = backendStatus == "Connected",
+            positiveStatus = backendConnected || serverUrl.isBlank(),
         ) {
             Text(
-                "All AI keys stay hidden on the backend server. This phone registers dynamically with its own per-device session token.",
+                "Need AI Q&A? Connect your own Control X backend server URL — e.g. a hosted HTTPS server (https://my-controlx.onrender.com) or your PC running Docker Compose on the same Wi-Fi (192.168.1.x:8080). API keys stay hidden on the server.",
                 color = Color(0xFF94A3B8),
+                style = MaterialTheme.typography.bodySmall,
             )
             OutlinedTextField(
                 modifier = Modifier.fillMaxWidth(),
                 value = serverUrl,
                 onValueChange = { serverUrl = it },
                 singleLine = true,
-                label = { Text("Backend server URL") },
-                placeholder = { Text("https://your-controlx-server.example.com") },
+                label = { Text("Server URL (optional)") },
+                placeholder = { Text("192.168.1.10:8080 or https://...") },
+            )
+            Text(
+                backendDetail,
+                color = if (backendConnected) Color(0xFF4ADE80) else Color(0xFFCBD5E1),
+                style = MaterialTheme.typography.bodySmall,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -627,15 +1007,20 @@ private fun PermissionDashboard(
                     enabled = serverUrl.isNotBlank(),
                     onClick = {
                         backendStatus = "Connecting..."
+                        backendDetail = "Checking /health and signing in device..."
                         scope.launch(Dispatchers.IO) {
                             val result = onConnectBackend(serverUrl)
+                            val updatedUrl = onLoadServerUrl()
                             withContext(Dispatchers.Main) {
-                                backendStatus = result
+                                if (updatedUrl.isNotBlank()) serverUrl = updatedUrl
+                                backendConnected = result.connected
+                                backendStatus = result.statusLabel
+                                backendDetail = result.detailMessage
                             }
                         }
                     },
                 ) { Text("CONNECT DEVICE") }
-                Button(
+                OutlinedButton(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         scope.launch(Dispatchers.IO) {
@@ -643,140 +1028,89 @@ private fun PermissionDashboard(
                                 val reloadedUrl = onLoadServerUrl()
                                 withContext(Dispatchers.Main) {
                                     serverUrl = reloadedUrl
-                                    backendStatus = if (reloadedUrl.isBlank()) {
-                                        "Server URL needed"
-                                    } else {
-                                        "Session reset"
-                                    }
+                                    backendConnected = false
+                                    backendStatus = if (reloadedUrl.isBlank()) "Offline ready" else "Reset"
+                                    backendDetail = "Offline phone control remains active."
                                 }
                             }
                         }
                     },
-                ) { Text("RESET") }
+                ) { Text("CLEAR URL") }
             }
         }
 
+        // 5. Device App Inventory (Local-first + optional Cloud backup)
         ControlCard(
-            title = "Device app inventory",
-            subtitle = "The app list is scanned locally after launch",
+            title = "Device app catalog",
+            subtitle = "On-device discovery is always active offline",
             status = inventoryStatus,
-            positiveStatus = inventoryStatus.contains("uploaded") || inventoryStatus.contains("local"),
+            positiveStatus = true,
         ) {
             Text(
-                "Package names and app labels stay local unless you enable backend upload consent.",
+                inventoryDetail,
                 color = Color(0xFF94A3B8),
+                style = MaterialTheme.typography.bodySmall,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     modifier = Modifier.weight(1f),
+                    enabled = backendConnected,
                     onClick = {
                         scope.launch(Dispatchers.IO) {
-                            val updated = onSetInventoryUpload(true)
-                            val count = onScanInventory()
-                            val synced = onSyncInventory()
+                            onSetInventoryUpload(true)
+                            onScanInventory()
+                            val sync = onSyncInventory()
                             withContext(Dispatchers.Main) {
-                                inventoryUploadEnabled = updated
-                                inventoryStatus =
-                                    if (synced) "$count apps inventory uploaded"
-                                    else if (updated) "$count apps local; connect backend first"
-                                    else "Upload consent failed"
+                                inventoryUploadEnabled = true
+                                inventoryStatus = sync.statusLabel
+                                inventoryDetail = sync.detailMessage
                             }
                         }
                     },
-                ) { Text(if (inventoryUploadEnabled) "UPLOAD ON" else "ENABLE UPLOAD") }
-                Button(
+                ) { Text(if (inventoryUploadEnabled) "CLOUD SYNC ON" else "ENABLE CLOUD SYNC") }
+                OutlinedButton(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         scope.launch(Dispatchers.IO) {
-                            val disabled = onSetInventoryUpload(false)
+                            onSetInventoryUpload(false)
                             val count = onScanInventory()
                             withContext(Dispatchers.Main) {
                                 inventoryUploadEnabled = false
-                                inventoryStatus =
-                                    if (disabled) "$count apps local only" else "Could not update"
+                                inventoryStatus = "$count apps local"
+                                inventoryDetail = "Kept 100% on-device (offline mode)."
                             }
                         }
                     },
                 ) { Text("LOCAL ONLY") }
             }
-            Button(
-                modifier = Modifier.fillMaxWidth(),
-                enabled = inventoryUploadEnabled,
-                onClick = {
-                    scope.launch(Dispatchers.IO) {
-                        val synced = onSyncInventory()
-                        withContext(Dispatchers.Main) {
-                            inventoryStatus =
-                                if (synced) "Inventory uploaded" else "Inventory sync failed"
-                        }
-                    }
-                },
-            ) { Text("SYNC NOW") }
+            if (!backendConnected) {
+                Text(
+                    "Cloud backup is disabled until a backend URL is connected above.",
+                    color = Color(0xFF64748B),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Button(
-                modifier = Modifier.weight(1.35f),
-                onClick = onLaunchOverlay,
-            ) {
-                Text("Ask Control X")
-            }
-            Button(
-                modifier = Modifier.weight(1f),
-                enabled = enabledForOverlay,
-                onClick = {
-                    scope.launch(Dispatchers.IO) {
-                        val updated = onToggleFloatingBubble(!floatingBubbleEnabled)
-                        withContext(Dispatchers.Main) {
-                            floatingBubbleEnabled = updated
-                        }
-                    }
-                },
-            ) {
-                Text(if (floatingBubbleEnabled) "BUBBLE: ON" else "BUBBLE: OFF")
-            }
-        }
-
-        ControlCard(title = "Fast-Path test", subtitle = "Try an offline command without voice") {
-            OutlinedTextField(
-                modifier = Modifier.fillMaxWidth(),
-                value = diagnosticCommand,
-                onValueChange = { diagnosticCommand = it },
-                singleLine = true,
-                label = { Text("Command") },
-                placeholder = { Text("turn on flashlight") },
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        val command = diagnosticCommand
-                        scope.launch(Dispatchers.Default) {
-                            val result = com.controlx.router.FastPathRouter(context).route(command)
-                            val message = when (result) {
-                                is FastPathResult.Executed ->
-                                    "Executed: ${result.message} (${result.latencyMs} ms)"
-                                FastPathResult.Unhandled ->
-                                    "No local Fast-Path match (use overlay for backend dynamic AI)."
-                                is FastPathResult.Error ->
-                                    "Error: ${result.reason}"
-                            }
-                            withContext(Dispatchers.Main) { diagnosticResult = message }
-                        }
-                    },
-                ) { Text("TEST") }
-                Button(
-                    modifier = Modifier.weight(1f),
-                    onClick = { diagnosticCommand = "turn on flashlight" },
-                ) { Text("FLASHLIGHT") }
-            }
-            Text(diagnosticResult, color = Color(0xFFCBD5E1))
-        }
+@Composable
+private fun StatusBadge(label: String, positive: Boolean) {
+    val bg = if (positive) Color(0xFF064E3B) else Color(0xFF3B1D24)
+    val fg = if (positive) Color(0xFF4ADE80) else Color(0xFFFCA5A5)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 
@@ -792,13 +1126,19 @@ private fun PermissionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, fontWeight = FontWeight.SemiBold)
+            Text(label, fontWeight = FontWeight.SemiBold, color = Color(0xFFE2E8F0))
             Text(
                 if (granted) "Ready" else "Needs setup",
                 color = if (granted) Color(0xFF4ADE80) else Color(0xFFFCA5A5),
+                style = MaterialTheme.typography.bodySmall,
             )
         }
-        if (!granted) Button(onClick = onResolve) { Text("SET UP") }
+        if (!granted) {
+            Button(
+                onClick = onResolve,
+                shape = RoundedCornerShape(10.dp),
+            ) { Text("SET UP") }
+        }
     }
 }
 
@@ -812,11 +1152,12 @@ private fun ControlCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)),
-        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF101726)),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, Color(0xFF1E293B)),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -825,17 +1166,14 @@ private fun ControlCard(
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(title, fontWeight = FontWeight.Bold)
-                    Text(subtitle, color = Color(0xFF94A3B8))
+                    Text(title, fontWeight = FontWeight.Bold, color = Color(0xFFF8FAFC))
+                    Text(subtitle, color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall)
                 }
                 if (status != null) {
                     val isPositive = positiveStatus
-                        ?: (status == "Configured" || status == "Connected")
-                    Text(
-                        text = status.uppercase(),
-                        color = if (isPositive) Color(0xFF4ADE80) else Color(0xFFFCA5A5),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                        ?: (status == "Configured" || status == "Connected" || status == "Offline ready")
+                    Spacer(modifier = Modifier.width(8.dp))
+                    StatusBadge(label = status.uppercase(), positive = isPositive)
                 }
             }
             content()

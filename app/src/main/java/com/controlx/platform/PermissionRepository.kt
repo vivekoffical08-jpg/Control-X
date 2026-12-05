@@ -46,16 +46,23 @@ class PermissionRepository(
     }
 
     private fun isDigitalAssistantSelected(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roles = context.getSystemService(android.app.role.RoleManager::class.java)
-            if (roles.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
-                return roles.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)
-            }
+        val roleHeld = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val roles = context.getSystemService(android.app.role.RoleManager::class.java)
+                roles?.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT) == true &&
+                    roles.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)
+            }.getOrDefault(false)
+        } else {
+            false
         }
+        if (roleHeld) return true
         return listOf("assistant", "voice_interaction_service").any { key ->
-            Settings.Secure.getString(context.contentResolver, key)?.let {
-                ComponentName.unflattenFromString(it)?.packageName == context.packageName
-            } == true
+            runCatching {
+                Settings.Secure.getString(context.contentResolver, key)?.let { value ->
+                    ComponentName.unflattenFromString(value)?.packageName == context.packageName ||
+                        value.contains(context.packageName)
+                } == true
+            }.getOrDefault(false)
         }
     }
 

@@ -14,16 +14,42 @@ object LocalCatalogMatcher {
         val ranked = candidates.mapNotNull { candidate ->
             val normalizedLabel = normalize(label(candidate))
             if (normalizedLabel.isEmpty()) return@mapNotNull null
-            candidate to score(normalizedQuery, normalizedLabel)
-        }.sortedByDescending { it.second }
+            Triple(candidate, normalizedLabel, score(normalizedQuery, normalizedLabel))
+        }.sortedByDescending { it.third }
 
         val best = ranked.firstOrNull() ?: return null
-        if (best.second < minimumScore) return null
+        if (best.third < minimumScore) return null
         val second = ranked.getOrNull(1)
-        if (second != null &&
-            (best.second == second.second || best.second < 1.0 && best.second - second.second < ambiguityMargin)
-        ) return null
+        if (second != null) {
+            val sameNormalizedLabel = best.second == second.second
+            val isTie = best.third == second.third
+            val isTooClose = best.third < 1.0 && (best.third - second.third) < ambiguityMargin
+            if (!sameNormalizedLabel && (isTie || isTooClose)) {
+                return null
+            }
+        }
         return best.first
+    }
+
+    fun <T> topMatches(
+        query: String,
+        candidates: List<T>,
+        label: (T) -> String,
+        minimumScore: Double = 0.62,
+        limit: Int = 3,
+    ): List<T> {
+        val normalizedQuery = normalize(query)
+        if (normalizedQuery.isEmpty()) return emptyList()
+        return candidates.mapNotNull { candidate ->
+            val normalizedLabel = normalize(label(candidate))
+            if (normalizedLabel.isEmpty()) return@mapNotNull null
+            Triple(candidate, normalizedLabel, score(normalizedQuery, normalizedLabel))
+        }
+            .filter { it.third >= minimumScore }
+            .sortedByDescending { it.third }
+            .distinctBy { it.second }
+            .take(limit)
+            .map { it.first }
     }
 
     fun normalize(value: String): String =

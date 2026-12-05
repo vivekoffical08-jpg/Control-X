@@ -21,12 +21,18 @@ If Android shows **“App blocked to protect your device”**, read [INSTALL_AND
 
 Control X supports multiple activation paths without requiring Accessibility:
 
-1. **Dashboard** — tap **Ask Control X**. Under **Personalize**, select a waveform color and choose whether to listen for follow-up questions.
-2. **Quick Settings tile** or **Ask Control X launcher shortcut** — opens the assistant activity with microphone permission.
-3. **Power-button hold** — select Control X under **Power button → Set up**, then enable the assistant gesture in phone settings if the manufacturer offers it.
-4. **Optional floating tools** — grant overlay access to use the CX bubble or an explicitly launched screen automation overlay. Before paying, **Stop floating tools** turns the bubble off, stops the overlay service and asks Control X to disable screen automation.
+1. **Voice Home Tab (`Ask Control X`):** grant **Microphone** & **Contacts** right on the Voice Home screen and tap **ASK CONTROL X** (or start **Listen: Hey Control X**). If a device's background recognizer fails, tap **Sys Mic** (or allow the automatic system voice prompt fallback) or **Type** to send commands anytime.
+2. **Floating Quick-Trigger Bubble (`CX`):** toggle **Bubble: ON / OFF** right on the Voice Home card (`SYSTEM_ALERT_WINDOW` only; no Accessibility). Long-press the bubble to hide it; it pauses automatically in payment apps.
+3. **Quick Settings tile (`Control X`)**, **Ongoing Notification (`Ask Control X`)**, or **App Icon Shortcut (`Ask Control X`)**.
+4. **Power-button hold (OEM-dependent):** triple-pressing the power button is reserved by Android for Emergency SOS / Camera and cannot be intercepted by third-party apps. To open Control X by holding the power button, select Control X under **Setup & AI → Default Digital Assistant** and turn on **Hold power button for assistant** in your phone's Gestures settings.
 
-A normal third-party app cannot directly intercept a 3–4 second power-button press. It works only when Android/OEM Settings routes the power-hold gesture to the selected digital assistant. Menu names, power-hold behavior, lock-screen behavior, and availability vary by phone; there is no guarantee on every Android OEM.
+### What works offline (no Backend URL needed)
+
+Core voice, app, calling, messaging, and OS commands execute **100% locally offline**:
+- **Calling & Contacts:** `"call Mom"`, `"please call to Rahul"`, `"make a call to 9876543210"` (dialer opens cleanly; multi-person ties report matching names).
+- **WhatsApp, SMS & Email:** `"open WhatsApp and type hello"`, `"open WhatsApp and message Rahul saying I reached"`, `"send SMS to Mom saying On my way"`, `"send email to ..."`.
+- **Apps, Search, Media & Maps:** `"open YouTube and search jazz"`, `"play music in Spotify"`, `"navigate to airport"`, `"take a photo"`, `"record a video"`, `"remind me to ..."`, `"set timer for 5 minutes"`.
+- **Optional Cloud AI (NVIDIA Nemotron):** connect a Backend URL (`https://...` or local Docker server `http://192.168.1.x:8080`) in **Setup & AI** only if you want open-ended Cloud AI Q&A or optional app-catalog cloud sync. Your device app catalog always works offline without any server sign-in.
 
 ### Discover actions on this phone
 

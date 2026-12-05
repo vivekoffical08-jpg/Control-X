@@ -1,5 +1,6 @@
 package com.controlx.overlay
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,11 +8,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.controlx.accessibility.ControlAccessibilityService
 import com.controlx.platform.CommandApiClient
 import com.controlx.security.PaymentSafeModeMonitor
@@ -77,10 +80,20 @@ class OverlayControllerService : Service() {
         createNotificationChannel()
         val notification = buildNotification(PaymentSafeModeMonitor.shared.state.value.accessibilityAutoDisabled)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val micGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && micGranted) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
             startForeground(
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                fgsType,
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
@@ -165,6 +178,13 @@ class OverlayControllerService : Service() {
             onOverlayVisibilityChanged = { visible ->
                 overlayVisible = visible
                 floatingTrigger?.setSuppressed(visible || PaymentSafeModeMonitor.shared.isActive)
+            }
+            onSystemVoiceFallbackRequested = {
+                startActivity(
+                    Intent(this@OverlayControllerService, com.controlx.assistant.AssistTriggerActivity::class.java)
+                        .putExtra(com.controlx.assistant.AssistTriggerActivity.EXTRA_USE_SYSTEM_VOICE, true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
             }
         }
         controller = next
