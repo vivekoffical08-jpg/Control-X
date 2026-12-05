@@ -781,32 +781,48 @@ private fun PermissionDashboard(
         }
 
         // 1. Activation & Power Button Guide
+        val voiceServiceBound = com.controlx.assistant.ControlXVoiceService.isServiceReady
         ControlCard(
             title = "Activation & power button",
             subtitle = "How to open Control X over any screen",
-            status = if (permissions.digitalAssistantGranted) "Assistant Ready" else "Needs Setup",
-            positiveStatus = permissions.digitalAssistantGranted,
+            status = when {
+                voiceServiceBound -> "OS Bound"
+                permissions.digitalAssistantGranted -> "Re-select Assistant"
+                else -> "Needs Setup"
+            },
+            positiveStatus = voiceServiceBound,
         ) {
             Text(
-                "Note: Triple-pressing the power button is locked by Android for Emergency SOS / Camera. To open with the power button: set Control X as Default Digital Assistant below, then enable \"Hold power button for assistant\" in Phone Gestures.",
+                "Note: Triple-pressing power is reserved by Android for Emergency SOS / Camera. For press-and-hold power launch: set Control X as Default Digital Assistant AND set Phone Settings → Press & hold power button to Digital Assistant.",
                 color = Color(0xFFCBD5E1),
                 style = MaterialTheme.typography.bodySmall,
             )
             PermissionRow(
-                "Default Digital Assistant (Power-hold / corner swipe)",
+                "Default Digital Assistant role",
                 permissions.digitalAssistantGranted,
                 openAssistantPicker,
             )
-            Text(
-                "Also available anytime without Accessibility: Floating CX Bubble, Quick Settings tile, \"Ask Control X\" notification, or long-pressing the Control X app icon.",
-                color = Color(0xFF94A3B8),
-                style = MaterialTheme.typography.bodySmall,
+            PermissionRow(
+                "OS VoiceInteractionService binding",
+                voiceServiceBound,
+                openAssistantPicker,
             )
+            if (permissions.digitalAssistantGranted && !voiceServiceBound) {
+                Text(
+                    "Android has not bound ControlXVoiceService yet. Switch Default Assistant to Google/None once, then back to Control X (or toggle Hold Power -> Digital Assistant in phone Settings).",
+                    color = Color(0xFFFCA5A5),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
                     onClick = { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
                 ) { Text("PHONE GESTURES") }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = openAssistantPicker,
+                ) { Text("RE-SELECT") }
                 Button(
                     modifier = Modifier.weight(1f),
                     enabled = permissions.overlayGranted,

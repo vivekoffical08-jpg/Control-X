@@ -1,5 +1,7 @@
 <voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:sessionService="com.controlx.assistant.ControlXSessionService"
     android:recognitionService="com.controlx.input.AndroidVoiceRecognitionService"
+    android:settingsActivity="com.controlx.MainActivity"
     android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
     android:supportsLocalInteraction="true" />

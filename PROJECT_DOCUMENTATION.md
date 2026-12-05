@@ -408,6 +408,12 @@ Future development should proceed in this order:
 
 ## 15. Change Log
 
+### 2026-12-05 — Fix Power-Hold Digital Assistant Session & Metadata Binding
+
+- Added missing `recognition_service_config.xml` (`android.speech` meta-data) and `android.intent.category.DEFAULT` on `AndroidVoiceRecognitionService`, plus `android:settingsActivity` and `android:supportsLaunchVoiceAssistFromKeyguard="true"` on `voice_interaction_service_config.xml`, so Android `VoiceInteractionServiceInfo` validates and binds `ControlXVoiceService` cleanly.
+- Fixed `ControlXSessionService` (`ControlXVoiceSession`): removed `onHandleAssist` premature dismissal and deferred `hide()` cleanly by 400ms after `startAssistantActivity` inside `onShow` (with direct Activity + overlay fallbacks) instead of killing the session synchronously before the Activity launches.
+- Instrumented `ControlXVoiceService.isServiceReady` and exposed live **OS VoiceInteractionService binding** status alongside **Re-select Assistant** in `MainActivity.kt`.
+
 ### 2026-12-05 — Voice-to-Text Reliability, Contact Calling, Offline Actions, Backend Diagnostics & UI Redesign
 
 - Fixed voice-to-text failures by extracting `RecognizerProvider` to select non-Control-X external `RecognitionService` providers (`com.google.android.tts` / `com.google.android.as` / Google App), eliminating `AndroidVoiceRecognitionService` self-binding loops, fixing `BIND_RECOGNITION_SERVICE` in `AndroidManifest.xml`, adding `FOREGROUND_SERVICE_MICROPHONE` / `FOREGROUND_SERVICE_TYPE_MICROPHONE` on `OverlayControllerService`, running `SpeechRecognizer` lifecycles cleanly on the Main thread with partial-transcript fallback, and adding an automatic & manual **Sys Mic** (`RecognizerIntent.ACTION_RECOGNIZE_SPEECH`) dialog fallback in `AssistTriggerActivity` and `AssistantOverlayManager`.
