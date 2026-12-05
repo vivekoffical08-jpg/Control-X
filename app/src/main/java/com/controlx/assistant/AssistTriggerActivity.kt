@@ -108,7 +108,7 @@ class AssistTriggerActivity : Activity() {
             waitingForSystemVoice = false
             if (resultCode == RESULT_OK) {
                 val spoken = data
-                    ?.getStringArrayListExtra(RecognizerIntent.RESULTS_RECOGNITION)
+                    ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                     ?.firstOrNull()
                     ?.trim()
                 if (!spoken.isNullOrEmpty()) {
