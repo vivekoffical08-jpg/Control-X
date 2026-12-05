@@ -75,6 +75,12 @@ data class ChatTurn(
     val content: String,
 )
 
+data class ChatReply(
+    val reply: String,
+    val model: String = "",
+    val provider: String = "",
+)
+
 class BackendAiClient(
     private val commandApiClient: CommandApiClient? = null,
 ) : AgentBrainPort {
@@ -82,13 +88,50 @@ class BackendAiClient(
 
     fun isConfigured(): Boolean = commandApiClient?.isConfigured() == true
 
+    suspend fun chat(
+        message: String,
+        history: List<ChatTurn> = emptyList(),
+        installedApps: List<CatalogApp> = emptyList(),
+        capabilities: DeviceCapabilities = DeviceCapabilities(),
+    ): ChatReply = withContext(Dispatchers.IO) {
+        val api = commandApiClient
+            ?: throw IllegalStateException("Backend client is unavailable.")
+        if (!api.isConfigured()) {
+            throw IllegalStateException(
+                "Connect your Control X server URL in Setup & AI to chat with Gemini or Nemotron.",
+            )
+        }
+        val response = api.postAuthorizedJson("/api/v1/chat") { deviceId ->
+            gson.toJson(
+                mapOf(
+                    "deviceId" to deviceId,
+                    "message" to message,
+                    "history" to history.takeLast(16).map { turn ->
+                        mapOf("role" to turn.role, "content" to turn.content)
+                    },
+                    "capabilities" to capabilities,
+                    "installedApps" to (if (api.inventoryUploadEnabled()) installedApps else emptyList())
+                        .filter { it.launchable }
+                        .take(80)
+                        .map { app -> mapOf("packageName" to app.packageName, "label" to app.label) },
+                ),
+            )
+        }
+        if (!response.isSuccessful) {
+            throw IllegalStateException(
+                response.errorMessage ?: "Chat AI returned HTTP ${response.code}.",
+            )
+        }
+        parseChatJson(response.body)
+    }
+
     suspend fun interpretIntent(
         command: String,
         installedApps: List<CatalogApp>,
         capabilities: DeviceCapabilities,
         previousQuestion: String? = null,
         previousAnswer: String? = null,
-        conversationHistory: List<ChatTurn> = emptyList(),
+        history: List<ChatTurn> = emptyList(),
     ): DynamicIntentPlan = withContext(Dispatchers.IO) {
         val api = commandApiClient
             ?: throw IllegalStateException("Backend client is unavailable.")
@@ -104,7 +147,9 @@ class BackendAiClient(
                     "command" to command,
                     "previousQuestion" to previousQuestion,
                     "previousAnswer" to previousAnswer,
-                    "conversationHistory" to conversationHistory.takeLast(8),
+                    "history" to history.takeLast(8).map { turn ->
+                        mapOf("role" to turn.role, "content" to turn.content)
+                    },
                     "capabilities" to capabilities,
                     "installedApps" to (if (api.inventoryUploadEnabled()) installedApps else emptyList()).filter { it.launchable }
                         .sortedByDescending { command.contains(it.label, ignoreCase = true) }.take(150).map { app ->
@@ -119,6 +164,19 @@ class BackendAiClient(
             )
         }
         parseIntentJson(response.body)
+    }
+
+    internal fun parseChatJson(rawJson: String): ChatReply {
+        val json = runCatching {
+            JsonParser.parseString(rawJson).takeIf { it.isJsonObject }?.asJsonObject
+        }.getOrNull() ?: throw IllegalStateException("Backend returned invalid chat JSON.")
+        val reply = json.optString("reply")?.trim()
+            ?: throw IllegalStateException("Backend chat response was empty.")
+        return ChatReply(
+            reply = reply,
+            model = json.optString("model").orEmpty(),
+            provider = json.optString("provider").orEmpty(),
+        )
     }
 
     override suspend fun planNextStep(
@@ -211,16 +269,10 @@ class BackendAiClient(
             volumePercent = json.optInt("volumePercent"),
             volumeDirection = json.optString("volumeDirection"),
             settingsTarget = json.optString("settingsTarget"),
-            answerText = json.optString("answerText")?.let(::cleanSpokenReply),
+            answerText = json.optString("answerText"),
             agentGoal = json.optString("agentGoal"),
         )
     }
-
-    private fun cleanSpokenReply(raw: String): String =
-        raw.replace("**", "")
-            .replace("__", "")
-            .replace("`", "")
-            .trim()
 
     internal fun parseAgentActionJson(rawJson: String): AgentAction {
         val json = runCatching {

@@ -67,7 +67,7 @@ class MysqlAppInventoryRepository(
     private val jdbcUrl: String,
     private val user: String,
     private val password: String,
-) : InventoryStore {
+) : AppInventoryStore {
     private fun connection(): Connection =
         DriverManager.getConnection(jdbcUrl, user, password)
 
@@ -100,49 +100,47 @@ class MysqlAppInventoryRepository(
 }
 
 fun main() {
-    val host = (System.getenv("MYSQL_HOST") ?: System.getenv("MYSQLHOST"))?.trim().orEmpty()
-    val port = (System.getenv("MYSQL_PORT") ?: System.getenv("MYSQLPORT"))?.trim()?.ifEmpty { null } ?: "3306"
-    val database = (System.getenv("MYSQL_DATABASE") ?: System.getenv("MYSQLDATABASE"))?.trim()?.ifEmpty { null } ?: "controlx"
-    val user = (System.getenv("MYSQL_USER") ?: System.getenv("MYSQLUSER"))?.trim()?.ifEmpty { null } ?: "controlx_app"
-    val password = (System.getenv("MYSQL_PASSWORD") ?: System.getenv("MYSQLPASSWORD"))?.trim()?.takeIf { it.isNotEmpty() }
+    val host = System.getenv("MYSQL_HOST") ?: System.getenv("MYSQLHOST") ?: "127.0.0.1"
+    val port = System.getenv("MYSQL_PORT") ?: System.getenv("MYSQLPORT") ?: "3306"
+    val database = System.getenv("MYSQL_DATABASE") ?: System.getenv("MYSQLDATABASE") ?: "controlx"
+    val user = System.getenv("MYSQL_USER") ?: System.getenv("MYSQLUSER") ?: "controlx_app"
+    val password = (System.getenv("MYSQL_PASSWORD") ?: System.getenv("MYSQLPASSWORD"))
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
     val adminToken = System.getenv("CONTROLX_API_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
-    val dailyQuota = System.getenv("AI_DAILY_QUOTA_PER_DEVICE")?.toIntOrNull() ?: 150
-    val burstPerMinute = System.getenv("AI_BURST_PER_MINUTE")?.toIntOrNull() ?: 20
+    val dailyQuota = System.getenv("AI_DAILY_QUOTA_PER_DEVICE")?.toIntOrNull() ?: 250
+    val burstPerMinute = System.getenv("AI_BURST_PER_MINUTE")?.toIntOrNull() ?: 30
     val serverPort = (System.getenv("CONTROLX_SERVER_PORT") ?: System.getenv("PORT"))
         ?.toIntOrNull()
         ?: 8080
     val useSsl = System.getenv("MYSQL_USE_SSL")?.equals("true", ignoreCase = true) == true
-    val forceStandalone = System.getenv("STORAGE_MODE")?.equals("standalone", ignoreCase = true) == true
 
     val authRepository: AuthStore
     val repository: CommandStore
-    val inventoryRepository: InventoryStore
+    val inventoryRepository: AppInventoryStore
     val storageMode: String
 
-    if (!forceStandalone && password != null) {
-        val resolvedHost = host.ifEmpty { "127.0.0.1" }
+    if (password != null) {
         val jdbcUrl =
-            "jdbc:mysql://$resolvedHost:$port/$database?useSSL=$useSsl&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-        authRepository = DeviceAuthRepository(
+            "jdbc:mysql://$host:$port/$database?useSSL=$useSsl&allowPublicKeyRetrieval=true&serverTimezone=UTC"
+        val mysqlAuth = DeviceAuthRepository(
             jdbcUrl = jdbcUrl,
             user = user,
             password = password,
             defaultDailyQuota = dailyQuota,
             maxPerMinute = burstPerMinute,
         ).apply { ensureSchema() }
+        authRepository = mysqlAuth
         repository = MysqlCommandRepository(jdbcUrl, user, password)
         inventoryRepository = MysqlAppInventoryRepository(jdbcUrl, user, password)
         storageMode = "mysql"
     } else {
-        val dataDir = System.getenv("CONTROLX_DATA_DIR")?.trim()?.ifEmpty { null } ?: "./data"
-        val standalone = StandaloneStorage(
-            dataDirPath = dataDir,
+        authRepository = InMemoryDeviceAuthRepository(
             defaultDailyQuota = dailyQuota,
             maxPerMinute = burstPerMinute,
-        ).apply { ensureSchema() }
-        authRepository = standalone
-        repository = standalone
-        inventoryRepository = standalone
+        )
+        repository = InMemoryCommandRepository()
+        inventoryRepository = InMemoryAppInventoryRepository()
         storageMode = "standalone"
     }
 
@@ -150,15 +148,22 @@ fun main() {
     val gson = Gson()
     val server = HttpServer.create(InetSocketAddress(serverPort), 0)
 
+    println(
+        "Control X server starting on port $serverPort " +
+            "[storage=$storageMode, provider=${nimProxy.provider.id}, model=${nimProxy.model}, aiReady=${nimProxy.isConfigured()}]",
+    )
+
     server.createContext("/health") { exchange ->
         exchange.sendJson(
             200,
             mapOf(
                 "status" to "ok",
                 "aiConfigured" to nimProxy.isConfigured(),
-                "provider" to nimProxy.providerName,
+                "provider" to nimProxy.provider.id,
+                "providerName" to nimProxy.provider.displayName,
                 "model" to nimProxy.model,
                 "storage" to storageMode,
+                "chatEnabled" to true,
             ),
         )
     }
@@ -192,7 +197,7 @@ fun main() {
                         "deviceToken" to registered.deviceToken,
                         "dailyQuota" to registered.dailyQuota,
                         "aiConfigured" to nimProxy.isConfigured(),
-                        "provider" to nimProxy.providerName,
+                        "provider" to nimProxy.provider.id,
                         "model" to nimProxy.model,
                     ),
                 )
@@ -201,6 +206,56 @@ fun main() {
             exchange.sendJson(
                 400,
                 mapOf("error" to (error.message ?: "Invalid device registration payload")),
+            )
+        }
+    }
+
+    server.createContext("/api/v1/chat") { exchange ->
+        if (exchange.requestMethod != "POST") {
+            exchange.sendJson(405, mapOf("error" to "Method not allowed"))
+            return@createContext
+        }
+        val started = System.nanoTime()
+        try {
+            val payload = gson.fromJson(
+                exchange.requestBody.reader(Charsets.UTF_8).readText(),
+                ChatRequest::class.java,
+            )
+            val auth = authRepository.authenticateBearer(
+                bearerToken = exchange.bearerToken(),
+                adminToken = adminToken,
+                claimedDeviceId = payload.deviceId,
+            )
+            if (auth is AuthDecision.Unauthorized) {
+                exchange.sendJson(401, mapOf("error" to auth.reason))
+                return@createContext
+            }
+            val deviceId = (auth as AuthDecision.AuthorizedDevice).deviceId
+            require(payload.message.isNotBlank()) { "message is required" }
+            if (!nimProxy.isConfigured()) {
+                exchange.sendJson(503, mapOf("error" to "Backend AI service is not configured."))
+                return@createContext
+            }
+            val quota = authRepository.checkAiQuota(deviceId)
+            if (quota is QuotaDecision.Exceeded) {
+                exchange.sendJson(429, mapOf("error" to quota.reason))
+                return@createContext
+            }
+            val reply = nimProxy.chat(payload)
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            authRepository.logAiUsage(
+                deviceId = deviceId,
+                endpoint = "chat",
+                model = reply.model,
+                promptChars = payload.message.length + payload.history.sumOf { it.content.length },
+                latencyMs = elapsedMs,
+                status = "ok",
+            )
+            exchange.sendJson(200, reply)
+        } catch (error: Exception) {
+            exchange.sendJson(
+                400,
+                mapOf("error" to (error.message ?: "Failed to generate chat response")),
             )
         }
     }

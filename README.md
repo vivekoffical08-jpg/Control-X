@@ -32,7 +32,8 @@ Core voice, app, calling, messaging, and OS commands execute **100% locally offl
 - **Calling & Contacts:** `"call Mom"`, `"please call to Rahul"`, `"make a call to 9876543210"` (dialer opens cleanly; multi-person ties report matching names).
 - **WhatsApp, SMS & Email:** `"open WhatsApp and type hello"`, `"open WhatsApp and message Rahul saying I reached"`, `"send SMS to Mom saying On my way"`, `"send email to ..."`.
 - **Apps, Search, Media & Maps:** `"open YouTube and search jazz"`, `"play music in Spotify"`, `"navigate to airport"`, `"take a photo"`, `"record a video"`, `"remind me to ..."`, `"set timer for 5 minutes"`.
-- **Optional Cloud AI (NVIDIA Nemotron):** connect a Backend URL (`https://...` or local Docker server `http://192.168.1.x:8080`) in **Setup & AI** only if you want open-ended Cloud AI Q&A or optional app-catalog cloud sync. Your device app catalog always works offline without any server sign-in.
+- **AI Chat (`AI Chat` tab) & Voice Conversation:** talk naturally across multiple turns like a chatbot using voice dictation (`Mic`) or text, with optional **Voice: ON/OFF** read-aloud replies and hybrid phone action execution.
+- **Multi-Provider Cloud AI Backend (No Keys in APK):** connect a Control X backend URL in **Setup & AI** powered by **Google Gemini** (`GEMINI_API_KEY`), **NVIDIA NIM Nemotron** (`NVIDIA_API_KEY`), or any OpenAI-compatible model (`AI_API_KEY`). See [server/README.md](server/README.md) and [render.yaml](render.yaml) for 1-click zero-MySQL deployment. Your device app catalog always works offline without any server sign-in.
 
 ### Discover actions on this phone
 

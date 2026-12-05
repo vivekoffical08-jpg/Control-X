@@ -311,4 +311,23 @@ class AgentContractTest {
         assertEquals("India Gate", maps.searchQuery)
         assertTrue(maps.navigate == true)
     }
+
+    @Test
+    fun backendClientParsesChatReplyAndOfflineChatbotHandlesMathAndQuestions() {
+        val client = BackendAiClient()
+        val reply = client.parseChatJson(
+            """{"reply":"Here is a quick explanation.","model":"gemini-2.5-flash","provider":"gemini"}""",
+        )
+        assertEquals("Here is a quick explanation.", reply.reply)
+        assertEquals("gemini-2.5-flash", reply.model)
+        assertEquals("gemini", reply.provider)
+
+        assertEquals("The answer is 100.", LocalChatbotHelper.replyOfflineSmallTalk("What is 25 * 4?"))
+        assertNotNull(LocalChatbotHelper.replyOfflineSmallTalk("hello"))
+
+        assertTrue(LocalChatbotHelper.isExplicitDeviceAction("Open WhatsApp and say hi"))
+        assertTrue(LocalChatbotHelper.isExplicitDeviceAction("Call Mom"))
+        org.junit.Assert.assertFalse(LocalChatbotHelper.isExplicitDeviceAction("Why does my phone battery drain fast?"))
+        org.junit.Assert.assertFalse(LocalChatbotHelper.isExplicitDeviceAction("Explain how Wi-Fi 7 works"))
+    }
 }

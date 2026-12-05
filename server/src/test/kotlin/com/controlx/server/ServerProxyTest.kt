@@ -77,43 +77,54 @@ class ServerProxyTest {
     }
 
     @Test
-    fun fromEnvironmentSupportsMultiProviderConfigurationWithoutThinkingOnGemini() {
-        val gemini = NvidiaNimProxy.fromEnvironment(mapOf("GEMINI_API_KEY" to "gem-secret"))
-        assertEquals("gemini", gemini.providerName)
+    fun fromEnvironmentSelectsGeminiAndNvidiaCleanly() {
+        val gemini = NvidiaNimProxy.fromEnvironment { key ->
+            when (key) {
+                "GEMINI_API_KEY" -> "gem-key"
+                "NVIDIA_API_KEY" -> "nv-key"
+                else -> null
+            }
+        }
+        assertEquals(AiProvider.GEMINI, gemini.provider)
         assertEquals(NvidiaNimProxy.DEFAULT_GEMINI_MODEL, gemini.model)
-        assertTrue(gemini.isConfigured())
 
-        val geminiPayload = gemini.buildCompletionPayload(
-            systemPrompt = "sys",
-            messages = listOf(
-                ConversationMessage("user", "Hi, my name is Vivek"),
-                ConversationMessage("assistant", "Hello Vivek!"),
-                ConversationMessage("user", "What is my name?"),
+        val forcedNvidia = NvidiaNimProxy.fromEnvironment { key ->
+            when (key) {
+                "AI_PROVIDER" -> "nvidia"
+                "GEMINI_API_KEY" -> "gem-key"
+                "NVIDIA_API_KEY" -> "nv-key"
+                else -> null
+            }
+        }
+        assertEquals(AiProvider.NVIDIA, forcedNvidia.provider)
+        assertEquals(NvidiaNimProxy.DEFAULT_MODEL, forcedNvidia.model)
+
+        val payload = gemini.buildGeminiNativePayload(
+            systemPrompt = "You are Control X",
+            userPrompt = "Summarize that",
+            history = listOf(
+                ChatTurnPayload("user", "Hello"),
+                ChatTurnPayload("assistant", "Hi there"),
             ),
         )
-        assertEquals(4, geminiPayload.getAsJsonArray("messages").size())
-        assertFalse(geminiPayload.has("chat_template_kwargs"))
+        assertEquals(3, payload.getAsJsonArray("contents").size())
     }
 
     @Test
-    fun standaloneStorageRegistersAuthenticatesAndEnforcesQuotasWithoutMysql() {
-        val store = StandaloneStorage(dataDirPath = null, defaultDailyQuota = 2, maxPerMinute = 2)
-        store.ensureSchema()
+    fun inMemoryAuthRegistersAuthenticatesAndTracksQuota() {
+        val store = InMemoryDeviceAuthRepository(defaultDailyQuota = 5, maxPerMinute = 2)
+        val registered = requireNotNull(store.registerNewDevice("dev-1", "0.1.80", "TestPhone"))
+        assertTrue(registered.deviceToken.isNotBlank())
 
-        val reg = store.registerNewDevice("device-1", "0.1.80", "Pixel")
-        assertTrue(reg != null)
-        assertEquals(null, store.registerNewDevice("device-1", "0.1.80", "Pixel"))
+        val ok = store.authenticateBearer(registered.deviceToken, null, "dev-1")
+        assertTrue(ok is AuthDecision.AuthorizedDevice)
 
-        val auth = store.authenticateBearer(reg!!.deviceToken, adminToken = null, claimedDeviceId = "device-1")
-        assertTrue(auth is AuthDecision.AuthorizedDevice)
-        assertTrue(store.authenticateBearer("wrong-token", null, "device-1") is AuthDecision.Unauthorized)
+        val mismatch = store.authenticateBearer(registered.deviceToken, null, "other-device")
+        assertTrue(mismatch is AuthDecision.Unauthorized)
 
-        assertTrue(store.checkAiQuota("device-1") is QuotaDecision.Allowed)
-        store.logAiUsage("device-1", "interpret", "gemini", 20, 100L, "ANSWER_TEXT")
-        store.logAiUsage("device-1", "interpret", "gemini", 20, 100L, "ANSWER_TEXT")
-        assertTrue(store.checkAiQuota("device-1") is QuotaDecision.Exceeded)
-
-        store.insert(CommandRecord("device-1", "hi", "overlay", "executed", "Hello", 50L))
-        store.replace("device-1", listOf(AppInventoryRecord("com.whatsapp", "WhatsApp")))
+        assertTrue(store.checkAiQuota("dev-1") is QuotaDecision.Allowed)
+        store.logAiUsage("dev-1", "chat", "gemini-2.5-flash", 10, 50, "ok")
+        store.logAiUsage("dev-1", "chat", "gemini-2.5-flash", 10, 50, "ok")
+        assertTrue(store.checkAiQuota("dev-1") is QuotaDecision.Exceeded)
     }
 }

@@ -37,6 +37,9 @@ app/
       ScreenNodeParser.kt
     agent/
       BackendAiClient.kt
+      ChatSessionManager.kt
+      ChatbotEngine.kt
+      LocalChatbotHelper.kt
       ReActEngine.kt
       SnapshotActionValidator.kt
       UniversalTaskRunner.kt
@@ -79,7 +82,6 @@ app/
       HotspotAutomation.kt
       InstalledAppActions.kt
       MediaPlaybackController.kt
-      OfflineChatbot.kt
       OfflineCommandParser.kt
       TargetedCommand.kt
 server/
@@ -87,7 +89,6 @@ server/
     DeviceAuthRepository.kt
     NvidiaNimProxy.kt
     Server.kt
-    StorageRepositories.kt
     security/
       ExecutionGuard.kt
       PaymentSafeMode.kt
@@ -410,11 +411,12 @@ Future development should proceed in this order:
 
 ## 15. Change Log
 
-### 2026-12-05 — Multi-Turn Voice Chatbot, Multi-Provider AI & Standalone Zero-MySQL Backend
+### 2026-12-05 — Conversational Multi-Turn AI Chatbot & Multi-Provider Backend (Gemini / NVIDIA NIM)
 
-- Upgraded voice chatbot conversation in `OverlayController`, `AssistantSpeech`, `BackendAiClient`, and `NvidiaNimProxy`: added rolling 10-turn `conversationHistory` context across turns, natural spoken plain-text formatting for TTS, resilient follow-up trigger firing even on TTS error/unavailability, `"clear chat" / "new conversation"` voice reset, and offline small-talk + math via `OfflineChatbot`.
-- Updated `server/` (`Server.kt`, `StorageRepositories.kt`, `NvidiaNimProxy.kt`) to support **zero-MySQL standalone mode** (`StandaloneStorage` when `MYSQL_PASSWORD` is unset, plus Render blueprint `render.yaml`) alongside MySQL 8.4, and added multi-provider server env support for **NVIDIA NIM** (`NVIDIA_API_KEY`), **Google Gemini** (`GEMINI_API_KEY`), **OpenAI** (`OPENAI_API_KEY`), and **Groq** (`GROQ_API_KEY`).
-- Updated `CommandApiClient.connectAndDiagnose` to surface the server's active AI provider and model from `/health`, and added unit tests in `ServerProxyTest.kt` and `OfflineCommandParserTest.kt`.
+- Upgraded `server/` (`NvidiaNimProxy.kt`, `StorageBackends.kt`, `DeviceAuthRepository.kt`, `Server.kt`) with multi-provider routing (`GEMINI_API_KEY` for Google Gemini, `NVIDIA_API_KEY` for NVIDIA NIM, and OpenAI-compatible `AI_API_KEY`), a new multi-turn `POST /api/v1/chat` endpoint, multi-turn `history` support on `/api/v1/assistant/interpret`, `/health` provider/model metadata, standalone zero-MySQL startup (`InMemoryDeviceAuthRepository`), and `render.yaml` Docker deployment config. All AI API keys remain strictly on the backend server.
+- Added shared Android multi-turn conversation store (`ChatSessionManager.kt`), offline small-talk/math + explicit action guard (`LocalChatbotHelper.kt`), hybrid chat orchestrator (`ChatbotEngine.kt`), and `BackendAiClient.chat(...)`.
+- Added a dedicated **AI Chat** tab in `MainActivity.kt` with scrollable multi-turn message bubbles, inline voice dictation (`Mic` + `RecognizerIntent` fallback), optional spoken TTS replies (`AssistantSpeech`), copy/replay actions, and continuous voice-overlay history synced through `OverlayController.kt`.
+- Added backend and Android unit tests in `ServerProxyTest.kt` and `AgentContractTest.kt` covering Gemini/NVIDIA selection, in-memory auth/quota checks, chat JSON parsing, offline small-talk/math, and question-hijack prevention.
 
 ### 2026-12-05 — Fix Power-Hold Digital Assistant Session & Metadata Binding
 

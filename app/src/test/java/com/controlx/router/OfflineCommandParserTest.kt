@@ -7,7 +7,6 @@ import com.controlx.platform.ContactCatalogManager
 import com.controlx.platform.LocalCatalogMatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineCommandParserTest {
@@ -121,15 +120,5 @@ class OfflineCommandParserTest {
         assertEquals("https://controlx.example.com", CommandApiClient.normalizeServerUrl("controlx.example.com/health"))
         assertEquals("", CommandApiClient.normalizeServerUrl("   "))
         assertNull(CommandApiClient.normalizeServerUrl("not a valid url"))
-    }
-
-    @Test
-    fun offlineChatbotAnswersGreetingsAndMathAndLeavesOpenQaForCloudAi() {
-        assertTrue(OfflineChatbot.reply("Hi") != null)
-        assertTrue(OfflineChatbot.reply("How are you?") != null)
-        assertEquals("The answer is 40.", OfflineChatbot.reply("what is 25 plus 15"))
-        assertEquals("The answer is 96.", OfflineChatbot.reply("12 times 8"))
-        assertEquals("The answer is 25.", OfflineChatbot.reply("100 divided by 4"))
-        assertNull(OfflineChatbot.reply("Explain general relativity simply"))
     }
 }

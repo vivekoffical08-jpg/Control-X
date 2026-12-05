@@ -6,7 +6,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 
-internal class AssistantSpeech(context: Context) {
+class AssistantSpeech(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pending: String? = null
     private var ready: Boolean? = null
@@ -37,14 +37,6 @@ internal class AssistantSpeech(context: Context) {
         engine.shutdown()
     }
 
-    private fun fireCallbackFor(utteranceId: String) {
-        if (utteranceId == replyId.toString()) {
-            val callback = onSpoken
-            onSpoken = null
-            callback?.invoke()
-        }
-    }
-
     private fun onInitialized(status: Int) {
         if (closed) return
         ready = status == TextToSpeech.SUCCESS
@@ -53,16 +45,19 @@ internal class AssistantSpeech(context: Context) {
                 override fun onStart(utteranceId: String) = Unit
 
                 override fun onDone(utteranceId: String) {
-                    mainHandler.post { fireCallbackFor(utteranceId) }
+                    mainHandler.post {
+                        if (utteranceId == replyId.toString()) {
+                            val callback = onSpoken
+                            onSpoken = null
+                            callback?.invoke()
+                        }
+                    }
                 }
 
-                @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String) {
-                    mainHandler.post { fireCallbackFor(utteranceId) }
-                }
-
-                override fun onError(utteranceId: String, errorCode: Int) {
-                    mainHandler.post { fireCallbackFor(utteranceId) }
+                    mainHandler.post {
+                        if (utteranceId == replyId.toString()) onSpoken = null
+                    }
                 }
             })
         }
@@ -80,9 +75,7 @@ internal class AssistantSpeech(context: Context) {
                 replyId.toString(),
             ) != TextToSpeech.SUCCESS
         ) {
-            val callback = onSpoken
             onSpoken = null
-            callback?.invoke()
         }
     }
 }

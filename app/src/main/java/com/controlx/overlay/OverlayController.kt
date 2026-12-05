@@ -60,7 +60,6 @@ class OverlayController(
     private var speech: AssistantSpeech? = null
     private var previousQuestion: String? = null
     private var previousAnswer: String? = null
-    private val chatHistory = mutableListOf<com.controlx.agent.ChatTurn>()
     private val sensitiveActionPolicy = SensitiveActionPolicy()
     private var pendingAgentConfirmation: CompletableDeferred<Boolean>? = null
     private var commandJob: Job? = null
@@ -274,31 +273,21 @@ class OverlayController(
         }
         manager.setState(OverlayState.PARSING)
         manager.updateTranscript("Processing: $command", 0)
+        com.controlx.agent.ChatSessionManager.appendUser(appContext, command)
 
         if (tryAppSwitch(command)) return
         val started = System.nanoTime()
-        val normalizedLower = com.controlx.router.OfflineCommandParser.normalizeSpokenCommand(command).lowercase()
-        if (normalizedLower in setOf("clear chat", "new conversation", "reset chat", "start fresh", "start over")) {
-            chatHistory.clear()
-            previousQuestion = null
-            previousAnswer = null
-            reply("Started a fresh conversation. What would you like to talk about?", 0, userTurn = command)
-            return
-        }
-        val offlineAnswer = when (normalizedLower) {
-            "what can you do", "help me use control x" ->
-                "I can open apps, call contacts, send WhatsApp or SMS drafts, navigate in Maps, set timers, and chat with you. Connect a server URL in Setup & AI for full Cloud AI chatbot answers."
+        val offlineAnswer = when (command.trim().trimEnd('?').lowercase()) {
             "what time is it", "what's the time", "tell me the time", "current time" ->
                 "It's ${DateFormat.getTimeFormat(appContext).format(Date())}."
             "what's the date", "what is today's date", "today's date" ->
                 "Today is ${DateFormat.getLongDateFormat(appContext).format(Date())}."
             "what day is it" -> "It's ${DateFormat.format("EEEE", Date())}."
-            else -> if (!backendAiClient.isConfigured()) {
-                com.controlx.router.OfflineChatbot.reply(command)
-            } else null
+            else -> com.controlx.agent.LocalChatbotHelper.replyOfflineSmallTalk(command)
         }
         if (offlineAnswer != null) {
-            reply(offlineAnswer, 0, userTurn = command)
+            com.controlx.agent.ChatSessionManager.appendAssistant(appContext, offlineAnswer, metaLabel = "Offline")
+            reply(offlineAnswer, 0)
             return
         }
         val result = withContext(Dispatchers.Default) {
@@ -315,6 +304,7 @@ class OverlayController(
 
         when (result) {
             is FastPathResult.Executed -> {
+                com.controlx.agent.ChatSessionManager.appendAssistant(appContext, result.message, metaLabel = "Action")
                 manager.setState(OverlayState.EXECUTING)
                 manager.updateTranscript("✓ ${result.message}", elapsed)
                 val selectionQuery = result.youtubeSelectionQuery ?: command.takeIf {
@@ -330,6 +320,7 @@ class OverlayController(
             }
             FastPathResult.Unhandled -> handleWithBackendOrAgent(command, started)
             is FastPathResult.Error -> {
+                com.controlx.agent.ChatSessionManager.appendAssistant(appContext, result.reason, isError = true)
                 manager.setState(OverlayState.PARSING)
                 manager.updateTranscript("✕ ${result.reason}", elapsed)
             }
@@ -373,6 +364,7 @@ class OverlayController(
         }
 
         manager.setState(OverlayState.PARSING)
+        val chatHistory = com.controlx.agent.ChatSessionManager.recentApiHistory()
         val interpreted = runCatching {
             withContext(Dispatchers.IO) {
                 if (AppCatalogManager.snapshot().isEmpty()) {
@@ -389,7 +381,7 @@ class OverlayController(
                     ),
                     previousQuestion = previousQuestion,
                     previousAnswer = previousAnswer,
-                    conversationHistory = chatHistory.toList(),
+                    history = chatHistory,
                 )
             }
         }
@@ -398,6 +390,7 @@ class OverlayController(
         if (interpreted.isFailure) {
             (interpreted.exceptionOrNull() as? CancellationException)?.let { throw it }
             val message = interpreted.exceptionOrNull()?.message ?: "Backend AI request failed."
+            com.controlx.agent.ChatSessionManager.appendAssistant(appContext, message, isError = true)
             manager.updateTranscript("✕ $message", elapsed)
             return
         }
@@ -406,9 +399,11 @@ class OverlayController(
             is DynamicExecutionResult.Answer -> {
                 previousQuestion = command.take(500)
                 previousAnswer = outcome.text.take(1500)
-                reply(outcome.text, elapsed, userTurn = command)
+                com.controlx.agent.ChatSessionManager.appendAssistant(appContext, outcome.text, metaLabel = "Cloud AI")
+                reply(outcome.text, elapsed)
             }
             is DynamicExecutionResult.Executed -> {
+                com.controlx.agent.ChatSessionManager.appendAssistant(appContext, outcome.message, metaLabel = "Action")
                 manager.setState(OverlayState.EXECUTING)
                 manager.updateTranscript("✓ ${outcome.message}", elapsed)
                 delay(800)
@@ -425,45 +420,33 @@ class OverlayController(
                 val totalElapsed = (System.nanoTime() - startedNs) / 1_000_000
                 when (agentResult) {
                     is TaskResult.Executed -> {
+                        com.controlx.agent.ChatSessionManager.appendAssistant(appContext, agentResult.message, metaLabel = "Agent")
                         manager.setState(OverlayState.EXECUTING)
                         manager.updateTranscript("✓ ${agentResult.message}", totalElapsed)
                         delay(800)
                         dismiss()
                     }
                     is TaskResult.Error -> {
+                        com.controlx.agent.ChatSessionManager.appendAssistant(appContext, agentResult.reason, isError = true)
                         manager.setState(OverlayState.PARSING)
                         manager.updateTranscript("✕ ${agentResult.reason}", totalElapsed)
                     }
                 }
             }
             is DynamicExecutionResult.Error -> {
+                com.controlx.agent.ChatSessionManager.appendAssistant(appContext, outcome.reason, isError = true)
                 manager.setState(OverlayState.PARSING)
                 manager.updateTranscript("✕ ${outcome.reason}", elapsed)
             }
         }
     }
 
-    private fun reply(text: String, elapsed: Long, userTurn: String? = null) {
-        if (!userTurn.isNullOrBlank()) {
-            chatHistory += com.controlx.agent.ChatTurn("user", userTurn.trim().take(500))
-        }
-        chatHistory += com.controlx.agent.ChatTurn("assistant", text.trim().take(1500))
-        while (chatHistory.size > 10) {
-            chatHistory.removeAt(0)
-        }
-        val rendered = if (chatHistory.size >= 2) {
-            chatHistory.takeLast(4).joinToString("\n\n") { turn ->
-                val speaker = if (turn.role == "user") "You" else "Control X"
-                "$speaker: ${turn.content}"
-            }
-        } else {
-            text
-        }
+    private fun reply(text: String, elapsed: Long) {
         manager.setState(OverlayState.IDLE)
-        manager.updateTranscript(rendered, elapsed)
+        manager.updateTranscript(text, elapsed)
         val output = speech ?: AssistantSpeech(appContext).also { speech = it }
         val followUp: (() -> Unit)? = if (spokenTurn && appContext.getSharedPreferences("voice_style", Context.MODE_PRIVATE).getBoolean("follow_up", true)) {
-            { startListening(previousAnswer = rendered) }
+            { startListening(previousAnswer = text) }
         } else null
         output.speak(text, followUp)
     }
@@ -517,7 +500,6 @@ class OverlayController(
 
     private fun dismissImmediate() {
         switchingApps = false
-        chatHistory.clear()
         previousQuestion = null
         previousAnswer = null
         manager.hide()

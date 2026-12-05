@@ -134,36 +134,36 @@ class CommandApiClient(context: Context) {
         }
 
         val healthRequest = Request.Builder().url("$baseUrl/health").get().build()
+        var providerLabel = "AI Backend"
         val healthOutcome = runCatching {
             client.newCall(healthRequest).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    return@runCatching Result.failure<Triple<Boolean, String, String>>(
+                    return@runCatching Result.failure<Boolean>(
                         IllegalStateException("Server health check returned HTTP ${response.code}."),
                     )
                 }
-                val rootObj = runCatching {
-                    JsonParser.parseString(rawBody)
-                        .takeIf { it.isJsonObject }
-                        ?.asJsonObject
-                }.getOrNull()
-                val aiConfigured = rootObj
+                val json = JsonParser.parseString(rawBody)
+                    .takeIf { it.isJsonObject }
+                    ?.asJsonObject
+                val aiConfigured = json
                     ?.get("aiConfigured")
                     ?.takeIf { it.isJsonPrimitive }
                     ?.asBoolean == true
-                val provider = rootObj
-                    ?.get("provider")
+                val providerName = json?.get("providerName")
                     ?.takeIf { it.isJsonPrimitive }
                     ?.asString
                     ?.trim()
-                    .orEmpty()
-                val model = rootObj
-                    ?.get("model")
+                val modelName = json?.get("model")
                     ?.takeIf { it.isJsonPrimitive }
                     ?.asString
                     ?.trim()
-                    .orEmpty()
-                Result.success(Triple(aiConfigured, provider, model))
+                if (!providerName.isNullOrEmpty() && !modelName.isNullOrEmpty()) {
+                    providerLabel = "$providerName ($modelName)"
+                } else if (!providerName.isNullOrEmpty()) {
+                    providerLabel = providerName
+                }
+                Result.success(aiConfigured)
             }
         }.getOrElse { error -> Result.failure(error) }
 
@@ -174,7 +174,7 @@ class CommandApiClient(context: Context) {
                 detailMessage = explainNetworkError(baseUrl, healthOutcome.exceptionOrNull()),
             )
         }
-        val (aiReady, provider, model) = healthOutcome.getOrDefault(Triple(false, "", ""))
+        val aiReady = healthOutcome.getOrDefault(false)
 
         val registrationError = runCatching {
             if (ensureDeviceToken(forceReset = false) == null) {
@@ -192,23 +192,18 @@ class CommandApiClient(context: Context) {
                 aiConfigured = aiReady,
             )
         }
-        val modelLabel = listOf(provider.uppercase(), model).filter { it.isNotBlank() }.joinToString(" · ")
         return if (aiReady) {
             BackendConnectResult(
                 connected = true,
                 statusLabel = "Connected",
-                detailMessage = if (modelLabel.isNotBlank()) {
-                    "Signed in ($modelLabel ready)."
-                } else {
-                    "Device signed in and Cloud AI proxy is ready."
-                },
+                detailMessage = "Signed in • $providerLabel ready.",
                 aiConfigured = true,
             )
         } else {
             BackendConnectResult(
                 connected = true,
                 statusLabel = "Server OK (AI unset)",
-                detailMessage = "Device signed in, but no AI API key (NVIDIA_API_KEY / GEMINI_API_KEY) is set on server.",
+                detailMessage = "Signed in, but no GEMINI_API_KEY or NVIDIA_API_KEY is set on the server.",
                 aiConfigured = false,
             )
         }

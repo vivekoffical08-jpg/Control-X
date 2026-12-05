@@ -1,6 +1,7 @@
 package com.controlx
 
 import android.Manifest
+import android.app.Activity
 import android.app.admin.DevicePolicyManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -9,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -20,15 +22,21 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -66,9 +75,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import com.controlx.accessibility.ControlAccessibilityService
+import com.controlx.agent.ChatMessage
+import com.controlx.agent.ChatSessionManager
+import com.controlx.agent.ChatbotEngine
 import com.controlx.assistant.AssistTriggerActivity
+import com.controlx.assistant.ControlXVoiceService
 import com.controlx.domain.FastPathResult
+import com.controlx.input.RecognizerProvider
+import com.controlx.input.VoiceInputManager
 import com.controlx.input.WakePhraseWindow
+import com.controlx.overlay.AssistantSpeech
 import com.controlx.overlay.OverlayController
 import com.controlx.overlay.OverlayControllerService
 import com.controlx.overlay.VoiceAccent
@@ -84,6 +100,7 @@ import com.controlx.router.FastPathRouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -127,6 +144,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ControlAccessibilityService.syncAutoDisableOnPayment(this)
+        ChatSessionManager.ensureLoaded(applicationContext)
         try {
             setContent {
                 MaterialTheme(
@@ -179,7 +197,6 @@ class MainActivity : ComponentActivity() {
                                 commandApiClient.connectAndDiagnose(serverUrl)
                             },
                             onResetBackend = { commandApiClient.clearConfiguration() },
-                            onHasDeviceSession = { commandApiClient.hasDeviceToken() },
                             onAutoEnsureSession = {
                                 if (!commandApiClient.isConfigured()) {
                                     BackendConnectResult(
@@ -228,6 +245,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 enabled
                             },
+                            commandApiClient = commandApiClient,
                         )
                     }
                 }
@@ -292,7 +310,6 @@ private fun PermissionDashboard(
     onLoadServerUrl: () -> String,
     onConnectBackend: (String) -> BackendConnectResult,
     onResetBackend: () -> Boolean,
-    onHasDeviceSession: () -> Boolean,
     onAutoEnsureSession: () -> BackendConnectResult,
     onLoadAutoDisablePayment: () -> Boolean,
     onToggleAutoDisablePayment: (Boolean) -> Boolean,
@@ -303,6 +320,7 @@ private fun PermissionDashboard(
     onSyncInventory: () -> InventorySyncResult,
     onLoadFloatingBubble: () -> Boolean,
     onToggleFloatingBubble: (Boolean) -> Boolean,
+    commandApiClient: CommandApiClient,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -312,7 +330,7 @@ private fun PermissionDashboard(
     var accent by remember { mutableStateOf(VoiceAccent.selected(context)) }
     var upiDrafts by remember { mutableStateOf(style.getBoolean("upi_drafts", false)) }
     var followUp by remember { mutableStateOf(style.getBoolean("follow_up", true)) }
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var activeTab by rememberSaveable { mutableStateOf(0) }
     var paymentMessage by remember { mutableStateOf("") }
     val roleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -340,6 +358,62 @@ private fun PermissionDashboard(
         mutableStateOf("App discovery works locally on this phone.")
     }
     var floatingBubbleEnabled by remember { mutableStateOf(false) }
+
+    // Chatbot state
+    val chatEngine = remember { ChatbotEngine(context, commandApiClient) }
+    val chatSpeech = remember { AssistantSpeech(context) }
+    val chatVoiceInput = remember { VoiceInputManager(context) }
+    val chatMessages by ChatSessionManager.messages.collectAsState()
+    var chatInput by rememberSaveable { mutableStateOf("") }
+    var chatThinking by remember { mutableStateOf(false) }
+    var chatListening by remember { mutableStateOf(false) }
+    var chatVoiceNote by remember { mutableStateOf<String?>(null) }
+    var readRepliesAloud by remember { mutableStateOf(style.getBoolean("chat_speak", true)) }
+    val chatListState = rememberLazyListState()
+
+    val sendChatPrompt: (String, Boolean) -> Unit = { rawText, forceSpeak ->
+        val cleaned = rawText.trim()
+        if (cleaned.isNotEmpty() && !chatThinking) {
+            chatInput = ""
+            chatVoiceNote = null
+            chatThinking = true
+            scope.launch {
+                val replyText = chatEngine.sendMessage(cleaned)
+                chatThinking = false
+                if (!replyText.isNullOrBlank() && (readRepliesAloud || forceSpeak)) {
+                    chatSpeech.speak(replyText, null)
+                }
+            }
+        }
+    }
+
+    val systemVoiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        chatListening = false
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                sendChatPrompt(spoken, true)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            chatSpeech.close()
+            chatVoiceInput.destroy()
+        }
+    }
+
+    LaunchedEffect(chatMessages.size, chatThinking) {
+        if (chatMessages.isNotEmpty()) {
+            chatListState.animateScrollToItem((chatMessages.size - 1).coerceAtLeast(0))
+        }
+    }
 
     LaunchedEffect(Unit) {
         onPermissionsChanged()
@@ -397,24 +471,77 @@ private fun PermissionDashboard(
             val result = FastPathRouter(context).route(cmd)
             val msg = when (result) {
                 is FastPathResult.Executed -> "Executed: ${result.message} (${result.latencyMs} ms)"
-                FastPathResult.Unhandled -> "Not a local Fast-Path action. Use Ask Control X for Cloud AI."
+                FastPathResult.Unhandled -> "Not a local Fast-Path action. Use AI Chat for Gemini/Nemotron."
                 is FastPathResult.Error -> result.reason
             }
             withContext(Dispatchers.Main) { diagnosticResult = msg }
         }
     }
 
+    val startChatVoiceInput: () -> Unit = {
+        if (!permissions.microphoneGranted) {
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        } else if (chatListening) {
+            chatVoiceInput.stopListening()
+            chatListening = false
+            chatVoiceNote = null
+        } else {
+            chatSpeech.stop()
+            chatListening = true
+            chatVoiceNote = "Listening..."
+            chatVoiceInput.startListening(
+                onPartial = { text ->
+                    scope.launch(Dispatchers.Main.immediate) {
+                        chatInput = text
+                        chatVoiceNote = "Hearing you..."
+                    }
+                },
+                onFinal = { text ->
+                    scope.launch(Dispatchers.Main.immediate) {
+                        chatListening = false
+                        chatVoiceNote = null
+                        sendChatPrompt(text, true)
+                    }
+                },
+                onError = { error ->
+                    scope.launch(Dispatchers.Main.immediate) {
+                        chatListening = false
+                        if (RecognizerProvider.shouldTrySystemDialogFallback(error)) {
+                            chatVoiceNote = "Opening system voice dialog..."
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(
+                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                                )
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to Control X")
+                            }
+                            val launched = runCatching { systemVoiceLauncher.launch(intent); true }.getOrDefault(false)
+                            if (!launched) {
+                                chatVoiceNote = RecognizerProvider.humanReadableError(error)
+                            }
+                        } else {
+                            chatVoiceNote = RecognizerProvider.humanReadableError(error)
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    val rootModifier = Modifier
+        .fillMaxSize()
+        .background(Color(0xFF070B14))
+        .systemBarsPadding()
+        .let { if (activeTab == 1) it.imePadding() else it }
+        .padding(horizontal = 16.dp, vertical = 14.dp)
+
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF070B14))
-            .systemBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = rootModifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Header & status strip
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -423,12 +550,12 @@ private fun PermissionDashboard(
                 Column {
                     Text(
                         "Control X",
-                        style = MaterialTheme.typography.headlineLarge,
+                        style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFF8FAFC),
                     )
                     Text(
-                        "Voice & fast app automation",
+                        "Voice assistant & conversational AI",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF94A3B8),
                     )
@@ -457,7 +584,7 @@ private fun PermissionDashboard(
             }
         }
 
-        // Clean 2-tab pill switcher
+        // Clean 3-tab segmented switcher
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -466,8 +593,8 @@ private fun PermissionDashboard(
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            listOf(false to "Voice Home", true to "Setup & AI").forEach { (isSettingsTab, title) ->
-                val selected = settingsOpen == isSettingsTab
+            listOf(0 to "Voice", 1 to "AI Chat", 2 to "Setup & AI").forEach { (tabIdx, title) ->
+                val selected = activeTab == tabIdx
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -476,7 +603,13 @@ private fun PermissionDashboard(
                             if (selected) Color(accent.color).copy(alpha = 0.22f)
                             else Color.Transparent,
                         )
-                        .clickable { settingsOpen = isSettingsTab }
+                        .clickable {
+                            if (activeTab == 1 && tabIdx != 1) {
+                                chatVoiceInput.stopListening()
+                                chatListening = false
+                            }
+                            activeTab = tabIdx
+                        }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -489,96 +622,315 @@ private fun PermissionDashboard(
             }
         }
 
-        if (!settingsOpen) {
-            // Setup Nudge when Mic or Contacts not yet granted
-            if (!permissions.microphoneGranted || !permissions.contactsGranted) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF172554)),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "Quick permission setup",
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC),
+        when (activeTab) {
+            0 -> VoiceHomeTab(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                permissions = permissions,
+                accent = accent,
+                onAccentChange = {
+                    accent = it
+                    style.edit().putString("accent", it.name).apply()
+                },
+                followUp = followUp,
+                onFollowUpChange = {
+                    followUp = it
+                    style.edit().putBoolean("follow_up", it).apply()
+                },
+                wakeActive = wakeActive,
+                wakeStatus = wakeStatus,
+                onWakeToggle = onWakeToggle,
+                onLaunchOverlay = onLaunchOverlay,
+                onOpenChatTab = { activeTab = 1 },
+                floatingBubbleEnabled = floatingBubbleEnabled,
+                onToggleFloatingBubble = { target ->
+                    if (target && !permissions.overlayGranted) {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                         )
-                        Text(
-                            "Grant Microphone for voice commands and Contacts to call or WhatsApp friends by name.",
-                            color = Color(0xFFCBD5E1),
-                            style = MaterialTheme.typography.bodySmall,
+                    } else {
+                        scope.launch(Dispatchers.IO) {
+                            val updated = onToggleFloatingBubble(target)
+                            withContext(Dispatchers.Main) { floatingBubbleEnabled = updated }
+                        }
+                    }
+                },
+                onRequestMicAndContacts = {
+                    permissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.RECORD_AUDIO,
+                            Manifest.permission.READ_CONTACTS,
+                        ),
+                    )
+                },
+                diagnosticCommand = diagnosticCommand,
+                onDiagnosticCommandChange = { diagnosticCommand = it },
+                diagnosticResult = diagnosticResult,
+                onRunQuickCommand = runQuickCommand,
+                upiDrafts = upiDrafts,
+            )
+
+            1 -> AiChatTab(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                accentColor = Color(accent.color),
+                backendConnected = backendConnected,
+                backendStatus = backendStatus,
+                messages = chatMessages,
+                listState = chatListState,
+                chatInput = chatInput,
+                onChatInputChange = { chatInput = it },
+                chatThinking = chatThinking,
+                chatListening = chatListening,
+                chatVoiceNote = chatVoiceNote,
+                readRepliesAloud = readRepliesAloud,
+                onToggleReadAloud = {
+                    readRepliesAloud = !readRepliesAloud
+                    style.edit().putBoolean("chat_speak", readRepliesAloud).apply()
+                    if (!readRepliesAloud) chatSpeech.stop()
+                },
+                onClearChat = {
+                    chatSpeech.stop()
+                    ChatSessionManager.clear(context)
+                },
+                onSendPrompt = { sendChatPrompt(chatInput, false) },
+                onTapStarter = { prompt -> sendChatPrompt(prompt, false) },
+                onTapMic = startChatVoiceInput,
+                onSpeakMessage = { msg -> chatSpeech.speak(msg, null) },
+                onCopyMessage = { msg ->
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText("Control X reply", msg))
+                },
+                onOpenSetup = { activeTab = 2 },
+            )
+
+            else -> SetupAndAiTab(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                permissions = permissions,
+                startupCrash = startupCrash,
+                onClearCrash = onClearCrash,
+                openAssistantPicker = openAssistantPicker,
+                floatingBubbleEnabled = floatingBubbleEnabled,
+                onToggleFloatingBubble = {
+                    scope.launch(Dispatchers.IO) {
+                        val updated = onToggleFloatingBubble(!floatingBubbleEnabled)
+                        withContext(Dispatchers.Main) { floatingBubbleEnabled = updated }
+                    }
+                },
+                onLaunchPermissions = { perms -> permissionLauncher.launch(perms) },
+                upiDrafts = upiDrafts,
+                onToggleUpiDrafts = {
+                    upiDrafts = it
+                    style.edit().putBoolean("upi_drafts", it).apply()
+                },
+                autoDisablePayment = autoDisablePayment,
+                onToggleAutoDisablePayment = {
+                    scope.launch(Dispatchers.IO) {
+                        val updated = onToggleAutoDisablePayment(!autoDisablePayment)
+                        withContext(Dispatchers.Main) { autoDisablePayment = updated }
+                    }
+                },
+                onDisableAccessibilityNow = {
+                    val stopped = onDisableAccessibilityNow()
+                    accessibilityActionMessage = if (stopped) {
+                        "Accessibility disabled."
+                    } else {
+                        "Opening Accessibility settings."
+                    }
+                    if (!stopped) {
+                        context.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    permissionLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.RECORD_AUDIO,
-                                            Manifest.permission.READ_CONTACTS,
-                                        ),
-                                    )
-                                },
-                            ) {
-                                Text("GRANT MIC & CONTACTS")
+                    }
+                },
+                accessibilityActionMessage = accessibilityActionMessage,
+                onPaymentPause = {
+                    onPaymentPause()
+                    floatingBubbleEnabled = false
+                    paymentMessage = "Floating tools stopped for payment safety."
+                },
+                paymentMessage = paymentMessage,
+                serverUrl = serverUrl,
+                onServerUrlChange = { serverUrl = it },
+                backendConnected = backendConnected,
+                backendStatus = backendStatus,
+                backendDetail = backendDetail,
+                onConnectBackend = {
+                    backendStatus = "Connecting..."
+                    backendDetail = "Checking /health and signing in device..."
+                    scope.launch(Dispatchers.IO) {
+                        val result = onConnectBackend(serverUrl)
+                        val updatedUrl = onLoadServerUrl()
+                        withContext(Dispatchers.Main) {
+                            if (updatedUrl.isNotBlank()) serverUrl = updatedUrl
+                            backendConnected = result.connected
+                            backendStatus = result.statusLabel
+                            backendDetail = result.detailMessage
+                        }
+                    }
+                },
+                onResetBackend = {
+                    scope.launch(Dispatchers.IO) {
+                        if (onResetBackend()) {
+                            val reloadedUrl = onLoadServerUrl()
+                            withContext(Dispatchers.Main) {
+                                serverUrl = reloadedUrl
+                                backendConnected = false
+                                backendStatus = if (reloadedUrl.isBlank()) "Offline ready" else "Reset"
+                                backendDetail = "Offline phone control remains active."
                             }
                         }
                     }
-                }
-            }
+                },
+                inventoryUploadEnabled = inventoryUploadEnabled,
+                inventoryStatus = inventoryStatus,
+                inventoryDetail = inventoryDetail,
+                onEnableCloudInventory = {
+                    scope.launch(Dispatchers.IO) {
+                        onSetInventoryUpload(true)
+                        onScanInventory()
+                        val sync = onSyncInventory()
+                        withContext(Dispatchers.Main) {
+                            inventoryUploadEnabled = true
+                            inventoryStatus = sync.statusLabel
+                            inventoryDetail = sync.detailMessage
+                        }
+                    }
+                },
+                onLocalOnlyInventory = {
+                    scope.launch(Dispatchers.IO) {
+                        onSetInventoryUpload(false)
+                        val count = onScanInventory()
+                        withContext(Dispatchers.Main) {
+                            inventoryUploadEnabled = false
+                            inventoryStatus = "$count apps local"
+                            inventoryDetail = "Kept 100% on-device (offline mode)."
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
 
-            // Hero Voice Card
+@Composable
+private fun VoiceHomeTab(
+    modifier: Modifier,
+    permissions: PermissionSnapshot,
+    accent: VoiceAccent,
+    onAccentChange: (VoiceAccent) -> Unit,
+    followUp: Boolean,
+    onFollowUpChange: (Boolean) -> Unit,
+    wakeActive: Boolean,
+    wakeStatus: String,
+    onWakeToggle: () -> Unit,
+    onLaunchOverlay: () -> Unit,
+    onOpenChatTab: () -> Unit,
+    floatingBubbleEnabled: Boolean,
+    onToggleFloatingBubble: (Boolean) -> Unit,
+    onRequestMicAndContacts: () -> Unit,
+    diagnosticCommand: String,
+    onDiagnosticCommandChange: (String) -> Unit,
+    diagnosticResult: String,
+    onRunQuickCommand: (String) -> Unit,
+    upiDrafts: Boolean,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (!permissions.microphoneGranted || !permissions.contactsGranted) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, Color(accent.color).copy(alpha = 0.35f)),
-                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF172554)),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
             ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF16243D), Color(0xFF111827), Color(0xFF0E1D2F)),
-                            ),
-                        )
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
+                    Text(
+                        "Quick permission setup",
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF8FAFC),
+                    )
+                    Text(
+                        "Grant Microphone for voice commands and Contacts to call or WhatsApp friends by name.",
+                        color = Color(0xFFCBD5E1),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Button(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        onClick = onRequestMicAndContacts,
                     ) {
-                        Text(
-                            "Voice Assistant",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF8FAFC),
-                        )
-                        StatusBadge(
-                            label = if (floatingBubbleEnabled) "BUBBLE ON" else "BUBBLE OFF",
-                            positive = floatingBubbleEnabled,
-                        )
+                        Text("GRANT MIC & CONTACTS")
                     }
-                    key(accent) {
-                        AndroidView(
-                            factory = { VoiceWave(it, accent.color) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(72.dp),
-                            update = { it.listening = wakeActive },
-                        )
-                    }
+                }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, Color(accent.color).copy(alpha = 0.35f)),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF16243D), Color(0xFF111827), Color(0xFF0E1D2F)),
+                        ),
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Voice Assistant",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF8FAFC),
+                    )
+                    StatusBadge(
+                        label = if (floatingBubbleEnabled) "BUBBLE ON" else "BUBBLE OFF",
+                        positive = floatingBubbleEnabled,
+                    )
+                }
+                key(accent) {
+                    AndroidView(
+                        factory = { VoiceWave(it, accent.color) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(68.dp),
+                        update = { it.listening = wakeActive },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Button(
                         onClick = onLaunchOverlay,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp),
+                            .weight(1.3f)
+                            .height(48.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(accent.color),
@@ -587,173 +939,442 @@ private fun PermissionDashboard(
                     ) {
                         Text("ASK CONTROL X", fontWeight = FontWeight.Bold)
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    OutlinedButton(
+                        onClick = onOpenChatTab,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
                     ) {
-                        OutlinedButton(
-                            modifier = Modifier.weight(1f),
-                            enabled = permissions.microphoneGranted,
-                            onClick = onWakeToggle,
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(if (wakeActive) "Stop Hey CX" else "Listen: Hey Control X")
-                        }
-                        OutlinedButton(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            onClick = {
-                                if (!floatingBubbleEnabled && !permissions.overlayGranted) {
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                            Uri.parse("package:${context.packageName}"),
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
-                                } else {
-                                    scope.launch(Dispatchers.IO) {
-                                        val updated = onToggleFloatingBubble(!floatingBubbleEnabled)
-                                        withContext(Dispatchers.Main) {
-                                            floatingBubbleEnabled = updated
-                                        }
-                                    }
-                                }
-                            },
-                        ) {
-                            Text(
-                                when {
-                                    !permissions.overlayGranted -> "Allow Bubble"
-                                    floatingBubbleEnabled -> "Bubble: ON"
-                                    else -> "Bubble: OFF"
-                                },
-                            )
-                        }
-                    }
-                    if (wakeStatus.isNotEmpty()) {
-                        Text(wakeStatus, color = Color(0xFF7DD3FC), style = MaterialTheme.typography.bodySmall)
+                        Text("OPEN CHAT")
                     }
                 }
-            }
-
-            // Try Quick Commands + Type Tester Card
-            ControlCard(
-                title = "Quick commands",
-                subtitle = "Works offline right now — tap any example or type below",
-            ) {
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf(
-                        "open WhatsApp and say hi",
-                        "call Mom",
-                        "search jazz on YouTube",
-                        "navigate to airport",
-                        "take a photo",
-                        "set timer for 5 minutes",
-                        "turn on flashlight",
-                    ).forEach { example ->
-                        FilterChip(
-                            selected = diagnosticCommand == example,
-                            onClick = { runQuickCommand(example) },
-                            label = { Text(example) },
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    modifier = Modifier.fillMaxWidth(),
-                    value = diagnosticCommand,
-                    onValueChange = { diagnosticCommand = it },
-                    singleLine = true,
-                    label = { Text("Try a voice or text command") },
-                    placeholder = { Text("open WhatsApp and type hello") },
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        modifier = Modifier.weight(1f),
-                        enabled = diagnosticCommand.isNotBlank(),
-                        onClick = { runQuickCommand(diagnosticCommand) },
-                    ) { Text("RUN COMMAND") }
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
-                        onClick = onLaunchOverlay,
-                    ) { Text("SPEAK INSTEAD") }
-                }
-                Text(diagnosticResult, color = Color(0xFF7DD3FC), style = MaterialTheme.typography.bodySmall)
-            }
-
-            // Installed App Explorer
-            ControlCard(
-                title = "Installed app actions",
-                subtitle = "Ask \"What can I do in Maps?\" or \"Share hello via WhatsApp\"",
-            ) {
-                var filter by remember { mutableStateOf("") }
-                val apps by AppCatalogManager.apps.collectAsState()
-                OutlinedTextField(
-                    value = filter,
-                    onValueChange = { filter = it },
-                    singleLine = true,
-                    label = { Text("Search installed apps (${apps.count { it.launchable }} ready)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                val matches = if (filter.isBlank()) {
-                    apps.filter { it.launchable && (it.canPlayMedia || it.canSearch || it.canShareText) }.take(5)
-                } else {
-                    apps.filter { it.launchable && it.label.contains(filter.trim(), true) }.take(8)
-                }
-                if (matches.isEmpty()) {
-                    Text(
-                        if (filter.isBlank()) "Scanning apps..." else "No matching app found",
-                        color = Color(0xFF94A3B8),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                } else {
-                    matches.forEach { app ->
-                        val capabilities = listOfNotNull(
-                            "Open",
-                            "Play".takeIf { app.canPlayMedia },
-                            "Search".takeIf { app.canSearch },
-                            "Share".takeIf { app.canShareText },
-                            "UPI draft".takeIf { app.canHandleUpi && upiDrafts },
-                        ).joinToString(" · ")
+                        enabled = permissions.microphoneGranted,
+                        onClick = onWakeToggle,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(if (wakeActive) "Stop Hey CX" else "Listen: Hey Control X")
+                    }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        onClick = { onToggleFloatingBubble(!floatingBubbleEnabled) },
+                    ) {
                         Text(
-                            "${app.label} — $capabilities",
-                            color = Color(0xFFE2E8F0),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
-
-            // Personalize Card
-            ControlCard(title = "Voice appearance", subtitle = "Choose accent color & conversation behavior") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    VoiceAccent.entries.forEach { tone ->
-                        FilterChip(
-                            selected = accent == tone,
-                            onClick = {
-                                accent = tone
-                                style.edit().putString("accent", tone.name).apply()
+                            when {
+                                !permissions.overlayGranted -> "Allow Bubble"
+                                floatingBubbleEnabled -> "Bubble: ON"
+                                else -> "Bubble: OFF"
                             },
-                            label = { Text(tone.label, color = Color(tone.color)) },
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Listen for follow-up questions", modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
-                    Switch(
-                        checked = followUp,
-                        onCheckedChange = {
-                            followUp = it
-                            style.edit().putBoolean("follow_up", it).apply()
-                        },
-                    )
+                if (wakeStatus.isNotEmpty()) {
+                    Text(wakeStatus, color = Color(0xFF7DD3FC), style = MaterialTheme.typography.bodySmall)
                 }
             }
-            return@Column
         }
 
-        // =================== SETUP & AI TAB ===================
+        ControlCard(
+            title = "Quick commands",
+            subtitle = "Works offline right now — tap any example or type below",
+        ) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    "open WhatsApp and say hi",
+                    "call Mom",
+                    "search jazz on YouTube",
+                    "navigate to airport",
+                    "take a photo",
+                    "set timer for 5 minutes",
+                    "turn on flashlight",
+                ).forEach { example ->
+                    FilterChip(
+                        selected = diagnosticCommand == example,
+                        onClick = { onRunQuickCommand(example) },
+                        label = { Text(example) },
+                    )
+                }
+            }
+            OutlinedTextField(
+                modifier = Modifier.fillMaxWidth(),
+                value = diagnosticCommand,
+                onValueChange = onDiagnosticCommandChange,
+                singleLine = true,
+                label = { Text("Try an offline command") },
+                placeholder = { Text("open WhatsApp and type hello") },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    modifier = Modifier.weight(1f),
+                    enabled = diagnosticCommand.isNotBlank(),
+                    onClick = { onRunQuickCommand(diagnosticCommand) },
+                ) { Text("RUN COMMAND") }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = onLaunchOverlay,
+                ) { Text("SPEAK INSTEAD") }
+            }
+            Text(diagnosticResult, color = Color(0xFF7DD3FC), style = MaterialTheme.typography.bodySmall)
+        }
+
+        ControlCard(
+            title = "Installed app actions",
+            subtitle = "Ask \"What can I do in Maps?\" or \"Share hello via WhatsApp\"",
+        ) {
+            var filter by remember { mutableStateOf("") }
+            val apps by AppCatalogManager.apps.collectAsState()
+            OutlinedTextField(
+                value = filter,
+                onValueChange = { filter = it },
+                singleLine = true,
+                label = { Text("Search installed apps (${apps.count { it.launchable }} ready)") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val matches = if (filter.isBlank()) {
+                apps.filter { it.launchable && (it.canPlayMedia || it.canSearch || it.canShareText) }.take(5)
+            } else {
+                apps.filter { it.launchable && it.label.contains(filter.trim(), true) }.take(8)
+            }
+            if (matches.isEmpty()) {
+                Text(
+                    if (filter.isBlank()) "Scanning apps..." else "No matching app found",
+                    color = Color(0xFF94A3B8),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                matches.forEach { app ->
+                    val capabilities = listOfNotNull(
+                        "Open",
+                        "Play".takeIf { app.canPlayMedia },
+                        "Search".takeIf { app.canSearch },
+                        "Share".takeIf { app.canShareText },
+                        "UPI draft".takeIf { app.canHandleUpi && upiDrafts },
+                    ).joinToString(" · ")
+                    Text(
+                        "${app.label} — $capabilities",
+                        color = Color(0xFFE2E8F0),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
+        ControlCard(title = "Voice appearance", subtitle = "Choose accent color & conversation behavior") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VoiceAccent.entries.forEach { tone ->
+                    FilterChip(
+                        selected = accent == tone,
+                        onClick = { onAccentChange(tone) },
+                        label = { Text(tone.label, color = Color(tone.color)) },
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Listen for follow-up questions", modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
+                Switch(
+                    checked = followUp,
+                    onCheckedChange = onFollowUpChange,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun AiChatTab(
+    modifier: Modifier,
+    accentColor: Color,
+    backendConnected: Boolean,
+    backendStatus: String,
+    messages: List<ChatMessage>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    chatInput: String,
+    onChatInputChange: (String) -> Unit,
+    chatThinking: Boolean,
+    chatListening: Boolean,
+    chatVoiceNote: String?,
+    readRepliesAloud: Boolean,
+    onToggleReadAloud: () -> Unit,
+    onClearChat: () -> Unit,
+    onSendPrompt: () -> Unit,
+    onTapStarter: (String) -> Unit,
+    onTapMic: () -> Unit,
+    onSpeakMessage: (String) -> Unit,
+    onCopyMessage: (String) -> Unit,
+    onOpenSetup: () -> Unit,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Chat top bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF0F172A))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusBadge(
+                    label = if (backendConnected) backendStatus.uppercase() else "OFFLINE HELPER",
+                    positive = backendConnected,
+                )
+                FilterChip(
+                    selected = readRepliesAloud,
+                    onClick = onToggleReadAloud,
+                    label = { Text(if (readRepliesAloud) "Voice: ON" else "Voice: OFF") },
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!backendConnected) {
+                    TextButton(onClick = onOpenSetup) { Text("Connect AI") }
+                }
+                if (messages.isNotEmpty()) {
+                    TextButton(onClick = onClearChat) { Text("Clear") }
+                }
+            }
+        }
+
+        // Conversation message list
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            state = listState,
+            contentPadding = PaddingValues(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (messages.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF101726)),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                "Talk to Control X like a chatbot",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF8FAFC),
+                            )
+                            Text(
+                                if (backendConnected) {
+                                    "Your Cloud AI backend is connected. Ask follow-up questions, brainstorm, draft messages, or trigger phone actions by voice or text."
+                                } else {
+                                    "Offline actions & math work right away. Connect your Gemini or NVIDIA Nemotron backend URL in Setup & AI for full AI conversations."
+                                },
+                                color = Color(0xFF94A3B8),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            listOf(
+                                "Explain quantum computing simply",
+                                "Help me draft a polite leave message",
+                                "Open WhatsApp and say hi",
+                                "What is 245 * 18?",
+                            ).forEach { starter ->
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { onTapStarter(starter) },
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(starter)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            items(messages, key = { it.id }) { msg ->
+                val isUser = msg.role == "user"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+                ) {
+                    Card(
+                        modifier = Modifier.widthIn(max = 310.dp),
+                        shape = RoundedCornerShape(
+                            topStart = 18.dp,
+                            topEnd = 18.dp,
+                            bottomStart = if (isUser) 18.dp else 4.dp,
+                            bottomEnd = if (isUser) 4.dp else 18.dp,
+                        ),
+                        colors = CardDefaults.cardColors(
+                            containerColor = when {
+                                isUser -> accentColor.copy(alpha = 0.22f)
+                                msg.isError -> Color(0xFF3B1D24)
+                                else -> Color(0xFF101726)
+                            },
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                isUser -> accentColor.copy(alpha = 0.55f)
+                                msg.isError -> Color(0xFFF87171).copy(alpha = 0.45f)
+                                else -> Color(0xFF1E293B)
+                            },
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (!isUser) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "Control X",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accentColor,
+                                    )
+                                    msg.metaLabel?.let { tag ->
+                                        Text(
+                                            tag,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF94A3B8),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = msg.text,
+                                color = Color(0xFFF8FAFC),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (!isUser && !msg.isError) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "Listen",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF7DD3FC),
+                                        modifier = Modifier.clickable { onSpeakMessage(msg.text) },
+                                    )
+                                    Text(
+                                        "Copy",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF94A3B8),
+                                        modifier = Modifier.clickable { onCopyMessage(msg.text) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (chatThinking) {
+                item(key = "thinking_row") {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                        StatusBadge(label = "CONTROL X IS THINKING...", positive = true)
+                    }
+                }
+            }
+        }
+
+        if (!chatVoiceNote.isNullOrBlank()) {
+            Text(chatVoiceNote, color = Color(0xFF7DD3FC), style = MaterialTheme.typography.bodySmall)
+        }
+
+        // Pinned Chat Composer Bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = onTapMic,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.height(52.dp),
+            ) {
+                Text(if (chatListening) "Stop" else "Mic")
+            }
+            OutlinedTextField(
+                modifier = Modifier.weight(1f),
+                value = chatInput,
+                onValueChange = onChatInputChange,
+                maxLines = 3,
+                label = { Text("Message Control X") },
+                placeholder = { Text("Ask anything or type a command") },
+            )
+            Button(
+                onClick = onSendPrompt,
+                enabled = chatInput.isNotBlank() && !chatThinking,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.height(52.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accentColor,
+                    contentColor = Color(0xFF090D16),
+                ),
+            ) {
+                Text("Send", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupAndAiTab(
+    modifier: Modifier,
+    permissions: PermissionSnapshot,
+    startupCrash: String?,
+    onClearCrash: () -> Unit,
+    openAssistantPicker: () -> Unit,
+    floatingBubbleEnabled: Boolean,
+    onToggleFloatingBubble: () -> Unit,
+    onLaunchPermissions: (Array<String>) -> Unit,
+    upiDrafts: Boolean,
+    onToggleUpiDrafts: (Boolean) -> Unit,
+    autoDisablePayment: Boolean,
+    onToggleAutoDisablePayment: () -> Unit,
+    onDisableAccessibilityNow: () -> Unit,
+    accessibilityActionMessage: String?,
+    onPaymentPause: () -> Unit,
+    paymentMessage: String,
+    serverUrl: String,
+    onServerUrlChange: (String) -> Unit,
+    backendConnected: Boolean,
+    backendStatus: String,
+    backendDetail: String,
+    onConnectBackend: () -> Unit,
+    onResetBackend: () -> Unit,
+    inventoryUploadEnabled: Boolean,
+    inventoryStatus: String,
+    inventoryDetail: String,
+    onEnableCloudInventory: () -> Unit,
+    onLocalOnlyInventory: () -> Unit,
+) {
+    val context = LocalContext.current
+    val voiceServiceBound = ControlXVoiceService.isServiceReady
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         if (!startupCrash.isNullOrBlank()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -781,7 +1402,6 @@ private fun PermissionDashboard(
         }
 
         // 1. Activation & Power Button Guide
-        val voiceServiceBound = com.controlx.assistant.ControlXVoiceService.isServiceReady
         ControlCard(
             title = "Activation & power button",
             subtitle = "How to open Control X over any screen",
@@ -817,7 +1437,9 @@ private fun PermissionDashboard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
-                    onClick = { context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+                    onClick = {
+                        context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    },
                 ) { Text("PHONE GESTURES") }
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
@@ -826,28 +1448,23 @@ private fun PermissionDashboard(
                 Button(
                     modifier = Modifier.weight(1f),
                     enabled = permissions.overlayGranted,
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            val updated = onToggleFloatingBubble(!floatingBubbleEnabled)
-                            withContext(Dispatchers.Main) { floatingBubbleEnabled = updated }
-                        }
-                    },
+                    onClick = onToggleFloatingBubble,
                 ) {
                     Text(if (floatingBubbleEnabled) "BUBBLE: ON" else "BUBBLE: OFF")
                 }
             }
         }
 
-        // 2. Core Permissions
+        // 2. Permissions
         ControlCard(
             title = "Permissions",
             subtitle = "Voice, calling, apps & intents run with Accessibility OFF",
         ) {
             PermissionRow("Microphone (Voice commands)", permissions.microphoneGranted) {
-                permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                onLaunchPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))
             }
             PermissionRow("Contacts (Call & WhatsApp by name)", permissions.contactsGranted) {
-                permissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                onLaunchPermissions(arrayOf(Manifest.permission.READ_CONTACTS))
             }
             PermissionRow("Display over other apps (Floating CX Bubble)", permissions.overlayGranted) {
                 context.startActivity(
@@ -859,7 +1476,7 @@ private fun PermissionDashboard(
             }
             PermissionRow("Notifications (Ask Control X trigger)", permissions.notificationsGranted) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                    onLaunchPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
                 }
             }
             PermissionRow("Write settings (Brightness / system)", permissions.writeSettingsGranted) {
@@ -905,7 +1522,7 @@ private fun PermissionDashboard(
             }
         }
 
-        // 3. Payment Safety & Optional Screen Automation
+        // 3. Payment Safety
         ControlCard(
             title = "Payments & optional screen agent",
             subtitle = "Google Pay & UPI compatibility",
@@ -921,10 +1538,7 @@ private fun PermissionDashboard(
                 Text("Allow UPI payment drafts", modifier = Modifier.weight(1f), color = Color(0xFFE2E8F0))
                 Switch(
                     checked = upiDrafts,
-                    onCheckedChange = {
-                        upiDrafts = it
-                        style.edit().putBoolean("upi_drafts", it).apply()
-                    },
+                    onCheckedChange = onToggleUpiDrafts,
                 )
             }
             if (upiDrafts) {
@@ -938,20 +1552,7 @@ private fun PermissionDashboard(
                 if (permissions.accessibilityGranted) {
                     Button(
                         modifier = Modifier.weight(1f),
-                        onClick = {
-                            val stopped = onDisableAccessibilityNow()
-                            accessibilityActionMessage = if (stopped) {
-                                "Accessibility disabled."
-                            } else {
-                                "Opening Accessibility settings."
-                            }
-                            if (!stopped) {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }
-                        },
+                        onClick = onDisableAccessibilityNow,
                     ) { Text("DISABLE NOW") }
                 } else {
                     OutlinedButton(
@@ -966,23 +1567,14 @@ private fun PermissionDashboard(
                 }
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            val updated = onToggleAutoDisablePayment(!autoDisablePayment)
-                            withContext(Dispatchers.Main) { autoDisablePayment = updated }
-                        }
-                    },
+                    onClick = onToggleAutoDisablePayment,
                 ) {
                     Text(if (autoDisablePayment) "AUTO-OFF: ON" else "AUTO-OFF: OFF")
                 }
             }
             OutlinedButton(
                 modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    onPaymentPause()
-                    floatingBubbleEnabled = false
-                    paymentMessage = "Floating tools stopped for payment safety."
-                },
+                onClick = onPaymentPause,
             ) { Text("STOP ALL FLOATING TOOLS NOW") }
             accessibilityActionMessage?.let {
                 Text(it, color = Color(0xFF7DD3FC), style = MaterialTheme.typography.bodySmall)
@@ -992,25 +1584,25 @@ private fun PermissionDashboard(
             }
         }
 
-        // 4. Optional Cloud AI (NVIDIA Nemotron / Gemini / OpenAI)
+        // 4. Multi-Provider Cloud AI Backend
         ControlCard(
-            title = "Optional Cloud AI (NVIDIA / Gemini)",
-            subtitle = "Talk like a voice chatbot — zero API keys inside APK",
+            title = "Cloud AI Backend (Gemini / NVIDIA)",
+            subtitle = "API keys stay hidden on your server — zero keys in APK",
             status = backendStatus,
             positiveStatus = backendConnected || serverUrl.isBlank(),
         ) {
             Text(
-                "Core phone actions work offline. To talk like a multi-turn AI chatbot, deploy the standalone Control X server (`NVIDIA_API_KEY` or `GEMINI_API_KEY`, zero MySQL needed) on Render/Railway or your Wi-Fi PC (`http://192.168.1.x:8080`) and connect the URL below.",
+                "Connect a Control X server (supports Google Gemini GEMINI_API_KEY, NVIDIA NVIDIA_API_KEY, or OpenAI-compatible AI_API_KEY, with or without MySQL). Enter your Render/cloud URL (https://...) or same-Wi-Fi PC IP (192.168.1.x:8080).",
                 color = Color(0xFF94A3B8),
                 style = MaterialTheme.typography.bodySmall,
             )
             OutlinedTextField(
                 modifier = Modifier.fillMaxWidth(),
                 value = serverUrl,
-                onValueChange = { serverUrl = it },
+                onValueChange = onServerUrlChange,
                 singleLine = true,
-                label = { Text("Server URL (optional)") },
-                placeholder = { Text("192.168.1.10:8080 or https://...") },
+                label = { Text("Backend server URL") },
+                placeholder = { Text("https://control-x-backend.onrender.com or 192.168.1.10:8080") },
             )
             Text(
                 backendDetail,
@@ -1021,41 +1613,16 @@ private fun PermissionDashboard(
                 Button(
                     modifier = Modifier.weight(1f),
                     enabled = serverUrl.isNotBlank(),
-                    onClick = {
-                        backendStatus = "Connecting..."
-                        backendDetail = "Checking /health and signing in device..."
-                        scope.launch(Dispatchers.IO) {
-                            val result = onConnectBackend(serverUrl)
-                            val updatedUrl = onLoadServerUrl()
-                            withContext(Dispatchers.Main) {
-                                if (updatedUrl.isNotBlank()) serverUrl = updatedUrl
-                                backendConnected = result.connected
-                                backendStatus = result.statusLabel
-                                backendDetail = result.detailMessage
-                            }
-                        }
-                    },
+                    onClick = onConnectBackend,
                 ) { Text("CONNECT DEVICE") }
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            if (onResetBackend()) {
-                                val reloadedUrl = onLoadServerUrl()
-                                withContext(Dispatchers.Main) {
-                                    serverUrl = reloadedUrl
-                                    backendConnected = false
-                                    backendStatus = if (reloadedUrl.isBlank()) "Offline ready" else "Reset"
-                                    backendDetail = "Offline phone control remains active."
-                                }
-                            }
-                        }
-                    },
+                    onClick = onResetBackend,
                 ) { Text("CLEAR URL") }
             }
         }
 
-        // 5. Device App Inventory (Local-first + optional Cloud backup)
+        // 5. Device App Catalog
         ControlCard(
             title = "Device app catalog",
             subtitle = "On-device discovery is always active offline",
@@ -1071,32 +1638,11 @@ private fun PermissionDashboard(
                 Button(
                     modifier = Modifier.weight(1f),
                     enabled = backendConnected,
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            onSetInventoryUpload(true)
-                            onScanInventory()
-                            val sync = onSyncInventory()
-                            withContext(Dispatchers.Main) {
-                                inventoryUploadEnabled = true
-                                inventoryStatus = sync.statusLabel
-                                inventoryDetail = sync.detailMessage
-                            }
-                        }
-                    },
+                    onClick = onEnableCloudInventory,
                 ) { Text(if (inventoryUploadEnabled) "CLOUD SYNC ON" else "ENABLE CLOUD SYNC") }
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            onSetInventoryUpload(false)
-                            val count = onScanInventory()
-                            withContext(Dispatchers.Main) {
-                                inventoryUploadEnabled = false
-                                inventoryStatus = "$count apps local"
-                                inventoryDetail = "Kept 100% on-device (offline mode)."
-                            }
-                        }
-                    },
+                    onClick = onLocalOnlyInventory,
                 ) { Text("LOCAL ONLY") }
             }
             if (!backendConnected) {
