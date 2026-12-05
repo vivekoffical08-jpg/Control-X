@@ -106,7 +106,7 @@ class DeviceAuthRepository(
      * Registers a new device ID and returns a one-time opaque token whose SHA-256 hash is persisted.
      * Returns null if [deviceId] was already claimed so callers cannot hijack an existing device token.
      */
-    fun registerNewDevice(
+    override fun registerNewDevice(
         deviceId: String,
         appVersion: String?,
         deviceModel: String?,
@@ -144,7 +144,7 @@ class DeviceAuthRepository(
         }
     }
 
-    fun authenticateBearer(
+    override fun authenticateBearer(
         bearerToken: String?,
         adminToken: String?,
         claimedDeviceId: String?,
@@ -181,7 +181,7 @@ class DeviceAuthRepository(
         }
     }
 
-    fun checkAiQuota(deviceId: String): QuotaDecision {
+    override fun checkAiQuota(deviceId: String): QuotaDecision {
         val cleanId = deviceId.take(128)
         connection().use { conn ->
             val dailyLimit = conn.prepareStatement(
@@ -220,7 +220,7 @@ class DeviceAuthRepository(
         }
     }
 
-    fun logAiUsage(
+    override fun logAiUsage(
         deviceId: String,
         endpoint: String,
         model: String,
