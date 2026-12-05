@@ -79,6 +79,7 @@ app/
       HotspotAutomation.kt
       InstalledAppActions.kt
       MediaPlaybackController.kt
+      OfflineChatbot.kt
       OfflineCommandParser.kt
       TargetedCommand.kt
 server/
@@ -86,6 +87,7 @@ server/
     DeviceAuthRepository.kt
     NvidiaNimProxy.kt
     Server.kt
+    StorageRepositories.kt
     security/
       ExecutionGuard.kt
       PaymentSafeMode.kt
@@ -407,6 +409,12 @@ Future development should proceed in this order:
 11. Biometric approval UI for future explicitly allowed high-risk operations.
 
 ## 15. Change Log
+
+### 2026-12-05 — Multi-Turn Voice Chatbot, Multi-Provider AI & Standalone Zero-MySQL Backend
+
+- Upgraded voice chatbot conversation in `OverlayController`, `AssistantSpeech`, `BackendAiClient`, and `NvidiaNimProxy`: added rolling 10-turn `conversationHistory` context across turns, natural spoken plain-text formatting for TTS, resilient follow-up trigger firing even on TTS error/unavailability, `"clear chat" / "new conversation"` voice reset, and offline small-talk + math via `OfflineChatbot`.
+- Updated `server/` (`Server.kt`, `StorageRepositories.kt`, `NvidiaNimProxy.kt`) to support **zero-MySQL standalone mode** (`StandaloneStorage` when `MYSQL_PASSWORD` is unset, plus Render blueprint `render.yaml`) alongside MySQL 8.4, and added multi-provider server env support for **NVIDIA NIM** (`NVIDIA_API_KEY`), **Google Gemini** (`GEMINI_API_KEY`), **OpenAI** (`OPENAI_API_KEY`), and **Groq** (`GROQ_API_KEY`).
+- Updated `CommandApiClient.connectAndDiagnose` to surface the server's active AI provider and model from `/health`, and added unit tests in `ServerProxyTest.kt` and `OfflineCommandParserTest.kt`.
 
 ### 2026-12-05 — Fix Power-Hold Digital Assistant Session & Metadata Binding
 

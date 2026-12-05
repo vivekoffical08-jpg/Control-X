@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: controlx-backend
+    runtime: docker
+    dockerfilePath: ./server/Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: CONTROLX_DATA_DIR
+        value: /tmp/controlx-data
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: NVIDIA_MODEL
+        value: nvidia/nemotron-3-ultra-550b-a55b
+      - key: AI_DAILY_QUOTA_PER_DEVICE
+        value: "250"

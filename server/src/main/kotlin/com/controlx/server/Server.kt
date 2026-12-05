@@ -37,11 +37,11 @@ class MysqlCommandRepository(
     private val jdbcUrl: String,
     private val user: String,
     private val password: String,
-) {
+) : CommandStore {
     private fun connection(): Connection =
         DriverManager.getConnection(jdbcUrl, user, password)
 
-    fun insert(record: CommandRecord) {
+    override fun insert(record: CommandRecord) {
         connection().use { connection ->
             connection.prepareStatement(
                 """
@@ -67,11 +67,11 @@ class MysqlAppInventoryRepository(
     private val jdbcUrl: String,
     private val user: String,
     private val password: String,
-) {
+) : InventoryStore {
     private fun connection(): Connection =
         DriverManager.getConnection(jdbcUrl, user, password)
 
-    fun replace(deviceId: String, apps: List<AppInventoryRecord>) {
+    override fun replace(deviceId: String, apps: List<AppInventoryRecord>) {
         connection().use { connection ->
             connection.prepareStatement(
                 "DELETE FROM device_app_inventory WHERE device_id = ?",
@@ -100,36 +100,53 @@ class MysqlAppInventoryRepository(
 }
 
 fun main() {
-    val host = System.getenv("MYSQL_HOST") ?: System.getenv("MYSQLHOST") ?: "127.0.0.1"
-    val port = System.getenv("MYSQL_PORT") ?: System.getenv("MYSQLPORT") ?: "3306"
-    val database = System.getenv("MYSQL_DATABASE") ?: System.getenv("MYSQLDATABASE") ?: "controlx"
-    val user = System.getenv("MYSQL_USER") ?: System.getenv("MYSQLUSER") ?: "controlx_app"
-    val password = System.getenv("MYSQL_PASSWORD")
-        ?: System.getenv("MYSQLPASSWORD")
-        ?: error("MYSQL_PASSWORD must be configured")
+    val host = (System.getenv("MYSQL_HOST") ?: System.getenv("MYSQLHOST"))?.trim().orEmpty()
+    val port = (System.getenv("MYSQL_PORT") ?: System.getenv("MYSQLPORT"))?.trim()?.ifEmpty { null } ?: "3306"
+    val database = (System.getenv("MYSQL_DATABASE") ?: System.getenv("MYSQLDATABASE"))?.trim()?.ifEmpty { null } ?: "controlx"
+    val user = (System.getenv("MYSQL_USER") ?: System.getenv("MYSQLUSER"))?.trim()?.ifEmpty { null } ?: "controlx_app"
+    val password = (System.getenv("MYSQL_PASSWORD") ?: System.getenv("MYSQLPASSWORD"))?.trim()?.takeIf { it.isNotEmpty() }
     val adminToken = System.getenv("CONTROLX_API_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
-    val nvidiaApiKey = System.getenv("NVIDIA_API_KEY")?.trim()?.takeIf { it.isNotEmpty() }
-    val nvidiaModel = System.getenv("NVIDIA_MODEL")?.trim()?.takeIf { it.isNotEmpty() }
-        ?: NvidiaNimProxy.DEFAULT_MODEL
     val dailyQuota = System.getenv("AI_DAILY_QUOTA_PER_DEVICE")?.toIntOrNull() ?: 150
     val burstPerMinute = System.getenv("AI_BURST_PER_MINUTE")?.toIntOrNull() ?: 20
     val serverPort = (System.getenv("CONTROLX_SERVER_PORT") ?: System.getenv("PORT"))
         ?.toIntOrNull()
         ?: 8080
     val useSsl = System.getenv("MYSQL_USE_SSL")?.equals("true", ignoreCase = true) == true
+    val forceStandalone = System.getenv("STORAGE_MODE")?.equals("standalone", ignoreCase = true) == true
 
-    val jdbcUrl =
-        "jdbc:mysql://$host:$port/$database?useSSL=$useSsl&allowPublicKeyRetrieval=true&serverTimezone=UTC"
-    val authRepository = DeviceAuthRepository(
-        jdbcUrl = jdbcUrl,
-        user = user,
-        password = password,
-        defaultDailyQuota = dailyQuota,
-        maxPerMinute = burstPerMinute,
-    ).apply { ensureSchema() }
-    val repository = MysqlCommandRepository(jdbcUrl, user, password)
-    val inventoryRepository = MysqlAppInventoryRepository(jdbcUrl, user, password)
-    val nimProxy = NvidiaNimProxy(apiKey = nvidiaApiKey, model = nvidiaModel)
+    val authRepository: AuthStore
+    val repository: CommandStore
+    val inventoryRepository: InventoryStore
+    val storageMode: String
+
+    if (!forceStandalone && password != null) {
+        val resolvedHost = host.ifEmpty { "127.0.0.1" }
+        val jdbcUrl =
+            "jdbc:mysql://$resolvedHost:$port/$database?useSSL=$useSsl&allowPublicKeyRetrieval=true&serverTimezone=UTC"
+        authRepository = DeviceAuthRepository(
+            jdbcUrl = jdbcUrl,
+            user = user,
+            password = password,
+            defaultDailyQuota = dailyQuota,
+            maxPerMinute = burstPerMinute,
+        ).apply { ensureSchema() }
+        repository = MysqlCommandRepository(jdbcUrl, user, password)
+        inventoryRepository = MysqlAppInventoryRepository(jdbcUrl, user, password)
+        storageMode = "mysql"
+    } else {
+        val dataDir = System.getenv("CONTROLX_DATA_DIR")?.trim()?.ifEmpty { null } ?: "./data"
+        val standalone = StandaloneStorage(
+            dataDirPath = dataDir,
+            defaultDailyQuota = dailyQuota,
+            maxPerMinute = burstPerMinute,
+        ).apply { ensureSchema() }
+        authRepository = standalone
+        repository = standalone
+        inventoryRepository = standalone
+        storageMode = "standalone"
+    }
+
+    val nimProxy = NvidiaNimProxy.fromEnvironment()
     val gson = Gson()
     val server = HttpServer.create(InetSocketAddress(serverPort), 0)
 
@@ -139,7 +156,9 @@ fun main() {
             mapOf(
                 "status" to "ok",
                 "aiConfigured" to nimProxy.isConfigured(),
+                "provider" to nimProxy.providerName,
                 "model" to nimProxy.model,
+                "storage" to storageMode,
             ),
         )
     }
@@ -173,6 +192,8 @@ fun main() {
                         "deviceToken" to registered.deviceToken,
                         "dailyQuota" to registered.dailyQuota,
                         "aiConfigured" to nimProxy.isConfigured(),
+                        "provider" to nimProxy.providerName,
+                        "model" to nimProxy.model,
                     ),
                 )
             }

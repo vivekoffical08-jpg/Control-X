@@ -75,4 +75,45 @@ class ServerProxyTest {
         assertTrue(DeviceAuthRepository.constantTimeEquals("abc", "abc"))
         assertFalse(DeviceAuthRepository.constantTimeEquals("abc", "abd"))
     }
+
+    @Test
+    fun fromEnvironmentSupportsMultiProviderConfigurationWithoutThinkingOnGemini() {
+        val gemini = NvidiaNimProxy.fromEnvironment(mapOf("GEMINI_API_KEY" to "gem-secret"))
+        assertEquals("gemini", gemini.providerName)
+        assertEquals(NvidiaNimProxy.DEFAULT_GEMINI_MODEL, gemini.model)
+        assertTrue(gemini.isConfigured())
+
+        val geminiPayload = gemini.buildCompletionPayload(
+            systemPrompt = "sys",
+            messages = listOf(
+                ConversationMessage("user", "Hi, my name is Vivek"),
+                ConversationMessage("assistant", "Hello Vivek!"),
+                ConversationMessage("user", "What is my name?"),
+            ),
+        )
+        assertEquals(4, geminiPayload.getAsJsonArray("messages").size())
+        assertFalse(geminiPayload.has("chat_template_kwargs"))
+    }
+
+    @Test
+    fun standaloneStorageRegistersAuthenticatesAndEnforcesQuotasWithoutMysql() {
+        val store = StandaloneStorage(dataDirPath = null, defaultDailyQuota = 2, maxPerMinute = 2)
+        store.ensureSchema()
+
+        val reg = store.registerNewDevice("device-1", "0.1.80", "Pixel")
+        assertTrue(reg != null)
+        assertEquals(null, store.registerNewDevice("device-1", "0.1.80", "Pixel"))
+
+        val auth = store.authenticateBearer(reg!!.deviceToken, adminToken = null, claimedDeviceId = "device-1")
+        assertTrue(auth is AuthDecision.AuthorizedDevice)
+        assertTrue(store.authenticateBearer("wrong-token", null, "device-1") is AuthDecision.Unauthorized)
+
+        assertTrue(store.checkAiQuota("device-1") is QuotaDecision.Allowed)
+        store.logAiUsage("device-1", "interpret", "gemini", 20, 100L, "ANSWER_TEXT")
+        store.logAiUsage("device-1", "interpret", "gemini", 20, 100L, "ANSWER_TEXT")
+        assertTrue(store.checkAiQuota("device-1") is QuotaDecision.Exceeded)
+
+        store.insert(CommandRecord("device-1", "hi", "overlay", "executed", "Hello", 50L))
+        store.replace("device-1", listOf(AppInventoryRecord("com.whatsapp", "WhatsApp")))
+    }
 }

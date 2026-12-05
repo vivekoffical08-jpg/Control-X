@@ -37,6 +37,14 @@ internal class AssistantSpeech(context: Context) {
         engine.shutdown()
     }
 
+    private fun fireCallbackFor(utteranceId: String) {
+        if (utteranceId == replyId.toString()) {
+            val callback = onSpoken
+            onSpoken = null
+            callback?.invoke()
+        }
+    }
+
     private fun onInitialized(status: Int) {
         if (closed) return
         ready = status == TextToSpeech.SUCCESS
@@ -45,19 +53,16 @@ internal class AssistantSpeech(context: Context) {
                 override fun onStart(utteranceId: String) = Unit
 
                 override fun onDone(utteranceId: String) {
-                    mainHandler.post {
-                        if (utteranceId == replyId.toString()) {
-                            val callback = onSpoken
-                            onSpoken = null
-                            callback?.invoke()
-                        }
-                    }
+                    mainHandler.post { fireCallbackFor(utteranceId) }
                 }
 
+                @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String) {
-                    mainHandler.post {
-                        if (utteranceId == replyId.toString()) onSpoken = null
-                    }
+                    mainHandler.post { fireCallbackFor(utteranceId) }
+                }
+
+                override fun onError(utteranceId: String, errorCode: Int) {
+                    mainHandler.post { fireCallbackFor(utteranceId) }
                 }
             })
         }
@@ -75,7 +80,9 @@ internal class AssistantSpeech(context: Context) {
                 replyId.toString(),
             ) != TextToSpeech.SUCCESS
         ) {
+            val callback = onSpoken
             onSpoken = null
+            callback?.invoke()
         }
     }
 }

@@ -992,15 +992,15 @@ private fun PermissionDashboard(
             }
         }
 
-        // 4. Optional Cloud AI (NVIDIA Nemotron)
+        // 4. Optional Cloud AI (NVIDIA Nemotron / Gemini / OpenAI)
         ControlCard(
-            title = "Optional Cloud AI (NVIDIA Nemotron)",
-            subtitle = "Not required for offline voice & app actions",
+            title = "Optional Cloud AI (NVIDIA / Gemini)",
+            subtitle = "Talk like a voice chatbot — zero API keys inside APK",
             status = backendStatus,
             positiveStatus = backendConnected || serverUrl.isBlank(),
         ) {
             Text(
-                "Need AI Q&A? Connect your own Control X backend server URL — e.g. a hosted HTTPS server (https://my-controlx.onrender.com) or your PC running Docker Compose on the same Wi-Fi (192.168.1.x:8080). API keys stay hidden on the server.",
+                "Core phone actions work offline. To talk like a multi-turn AI chatbot, deploy the standalone Control X server (`NVIDIA_API_KEY` or `GEMINI_API_KEY`, zero MySQL needed) on Render/Railway or your Wi-Fi PC (`http://192.168.1.x:8080`) and connect the URL below.",
                 color = Color(0xFF94A3B8),
                 style = MaterialTheme.typography.bodySmall,
             )

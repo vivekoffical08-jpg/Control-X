@@ -23,6 +23,11 @@ data class DeviceCapabilitiesPayload(
     val cameraAvailable: Boolean = true,
 )
 
+data class ConversationMessage(
+    val role: String,
+    val content: String,
+)
+
 data class IntentInterpretRequest(
     val deviceId: String,
     val command: String,
@@ -30,6 +35,7 @@ data class IntentInterpretRequest(
     val installedApps: List<InstalledAppSummary> = emptyList(),
     val previousQuestion: String? = null,
     val previousAnswer: String? = null,
+    val conversationHistory: List<ConversationMessage> = emptyList(),
 )
 
 data class InterpretedIntentResponse(
@@ -105,6 +111,7 @@ class NvidiaNimProxy(
     private val apiKey: String?,
     val model: String = DEFAULT_MODEL,
     private val endpointUrl: String = CHAT_COMPLETIONS_URL,
+    val providerName: String = "nvidia",
 ) {
     private val httpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(10))
@@ -126,7 +133,7 @@ class NvidiaNimProxy(
             }
         }
         val systemPrompt = """
-            You are Control X, an Android device assistant intent router running securely on the backend.
+            You are Control X, a helpful conversational AI voice assistant and Android action router running securely on the backend.
             Return ONE valid JSON object only (no markdown fences, no thinking tags) with keys:
             intent, thought, appPackage, appName, contactQuery, messageText, emailSubject, calendarTitle,
             mediaQuery, mediaPlatform, searchQuery, navigate, cameraVideo, alarmHour, alarmMinute,
@@ -142,28 +149,43 @@ class NvidiaNimProxy(
             Rules:
             - Match apps ONLY from installedApps when picking appPackage/appName.
             - Use WHATSAPP_MESSAGE when user wants to message/send text on WhatsApp (populate contactQuery & messageText).
-            - Use IN_APP_SEARCH when user wants to search inside a specific installed app (e.g., Amazon, Flipkart, YouTube, Telegram, Settings, Chrome; populate appPackage/appName & searchQuery).
+            - Use IN_APP_SEARCH when user wants to search inside a specific installed app (populate appPackage/appName & searchQuery).
             - Use MAPS_ACTION for maps search or turn-by-turn directions (searchQuery + navigate true/false).
             - Use DRAFT_EMAIL for composing email (contactQuery + emailSubject + messageText).
             - Use OPEN_CAMERA for taking photos or recording video (cameraVideo true/false).
             - Use CREATE_CALENDAR_EVENT for scheduling/adding reminders or calendar events (calendarTitle + messageText).
             - Use DIAL_CONTACT for calling; use DRAFT_SMS for SMS/text message outside WhatsApp.
             - Use OPEN_SETTINGS with settingsTarget in (wifi, bluetooth, display, hotspot, dnd, notifications, accessibility).
-            - Use ANSWER_TEXT for general knowledge, math, chat, or Q&A that needs no phone action.
-            - Use previousQuestion and previousAnswer only as context for follow-up questions answered with ANSWER_TEXT. Never infer or execute device actions from prior turns.
-            - Use NEEDS_SCREEN_AGENT ONLY if the task genuinely requires clicking/typing/scrolling inside an app's UI beyond deep links (set appPackage/appName if opening an app first + clear agentGoal).
+            - Use ANSWER_TEXT for chatbot conversation, questions, explanations, coding/study help, ideas, math, or follow-ups that do not ask for a phone action.
+            - For ANSWER_TEXT, write answerText in natural, warm, concise spoken plain text (no markdown asterisks, hashes, or bullet symbols) so text-to-speech reads it smoothly like a real voice assistant.
+            - Remember context from prior conversation turns when answering follow-up questions with ANSWER_TEXT, but only execute device/app actions requested in the latest user turn.
+            - Use NEEDS_SCREEN_AGENT ONLY if the task genuinely requires clicking/typing/scrolling inside an app's UI beyond deep links.
             - Use BLOCKED immediately for passwords, PINs, OTPs, CVVs, banking, UPI payments, transfers, purchases, or wiping data.
         """.trimIndent()
-        val userPayload = gson.toJson(
+        val trimmedHistory = buildList {
+            request.conversationHistory
+                .takeLast(8)
+                .forEach { turn ->
+                    val role = if (turn.role.equals("assistant", ignoreCase = true)) "assistant" else "user"
+                    val text = turn.content.trim().take(1200)
+                    if (text.isNotEmpty()) add(ConversationMessage(role, text))
+                }
+            if (isEmpty() && !request.previousQuestion.isNullOrBlank()) {
+                add(ConversationMessage("user", request.previousQuestion.take(500)))
+                if (!request.previousAnswer.isNullOrBlank()) {
+                    add(ConversationMessage("assistant", request.previousAnswer.take(1200)))
+                }
+            }
+        }
+        val currentTurnPayload = gson.toJson(
             JsonObject().apply {
                 addProperty("command", request.command)
-                addProperty("previousQuestion", request.previousQuestion?.take(500))
-                addProperty("previousAnswer", request.previousAnswer?.take(1500))
                 add("capabilities", gson.toJsonTree(request.capabilities))
                 add("installedApps", appsJson)
             },
         )
-        val content = callChatCompletions(systemPrompt, userPayload)
+        val messages = trimmedHistory + ConversationMessage("user", currentTurnPayload)
+        val content = callChatCompletions(systemPrompt, messages)
         return parseIntentResponse(content)
     }
 
@@ -204,17 +226,31 @@ class NvidiaNimProxy(
                 add("history", gson.toJsonTree(request.history))
             },
         )
-        val content = callChatCompletions(systemPrompt, userPayload)
+        val content = callChatCompletions(systemPrompt, listOf(ConversationMessage("user", userPayload)))
         return parseAgentPlanResponse(content)
     }
 
-    private fun callChatCompletions(systemPrompt: String, userPrompt: String): String {
+    private fun callChatCompletions(
+        systemPrompt: String,
+        messages: List<ConversationMessage>,
+    ): String {
         val key = apiKey?.trim()?.takeIf { it.isNotEmpty() }
-            ?: throw IllegalStateException("Backend NVIDIA_API_KEY is not configured.")
-        val primary = buildCompletionPayload(systemPrompt, userPrompt, includeResponseFormat = true)
+            ?: throw IllegalStateException("Backend AI API key is not configured.")
+        val useNvidiaKwargs = endpointUrl.contains("nvidia", ignoreCase = true)
+        val primary = buildCompletionPayload(
+            systemPrompt = systemPrompt,
+            messages = messages,
+            includeResponseFormat = true,
+            includeThinkingKwargs = useNvidiaKwargs,
+        )
         val response = postJson(key, primary)
         if (response.statusCode() in setOf(400, 422)) {
-            val fallback = buildCompletionPayload(systemPrompt, userPrompt, includeResponseFormat = false)
+            val fallback = buildCompletionPayload(
+                systemPrompt = systemPrompt,
+                messages = messages,
+                includeResponseFormat = false,
+                includeThinkingKwargs = false,
+            )
             return handleCompletionResponse(postJson(key, fallback))
         }
         return handleCompletionResponse(response)
@@ -235,23 +271,36 @@ class NvidiaNimProxy(
     private fun handleCompletionResponse(response: HttpResponse<String>): String {
         if (response.statusCode() !in 200..299) {
             val detail = extractApiErrorMessage(response.body())
-            throw IllegalStateException(detail ?: "NVIDIA NIM returned HTTP ${response.statusCode()}.")
+            throw IllegalStateException(detail ?: "$providerName AI returned HTTP ${response.statusCode()}.")
         }
         val root = runCatching {
             JsonParser.parseString(response.body()).takeIf { it.isJsonObject }?.asJsonObject
-        }.getOrNull() ?: throw IllegalStateException("NVIDIA NIM returned an invalid JSON payload.")
+        }.getOrNull() ?: throw IllegalStateException("$providerName AI returned an invalid JSON payload.")
 
         val choices = root.get("choices")?.takeIf { it.isJsonArray }?.asJsonArray
         val firstChoice = choices?.takeIf { it.size() > 0 }?.get(0)?.takeIf { it.isJsonObject }?.asJsonObject
         val message = firstChoice?.get("message")?.takeIf { it.isJsonObject }?.asJsonObject
         return message?.optString("content")
-            ?: throw IllegalStateException("NVIDIA NIM returned empty completion content.")
+            ?: throw IllegalStateException("$providerName AI returned empty completion content.")
     }
 
     internal fun buildCompletionPayload(
         systemPrompt: String,
         userPrompt: String,
         includeResponseFormat: Boolean = true,
+    ): JsonObject =
+        buildCompletionPayload(
+            systemPrompt = systemPrompt,
+            messages = listOf(ConversationMessage("user", userPrompt)),
+            includeResponseFormat = includeResponseFormat,
+            includeThinkingKwargs = endpointUrl.contains("nvidia", ignoreCase = true),
+        )
+
+    internal fun buildCompletionPayload(
+        systemPrompt: String,
+        messages: List<ConversationMessage>,
+        includeResponseFormat: Boolean = true,
+        includeThinkingKwargs: Boolean = endpointUrl.contains("nvidia", ignoreCase = true),
     ): JsonObject =
         JsonObject().apply {
             addProperty("model", model)
@@ -267,22 +316,26 @@ class NvidiaNimProxy(
                             addProperty("content", systemPrompt)
                         },
                     )
-                    add(
-                        JsonObject().apply {
-                            addProperty("role", "user")
-                            addProperty("content", userPrompt)
-                        },
-                    )
+                    messages.forEach { msg ->
+                        add(
+                            JsonObject().apply {
+                                addProperty("role", msg.role)
+                                addProperty("content", msg.content)
+                            },
+                        )
+                    }
                 },
             )
-            addProperty("temperature", 0.2)
+            addProperty("temperature", 0.35)
             addProperty("top_p", 0.95)
-            addProperty("max_tokens", 512)
+            addProperty("max_tokens", 900)
             addProperty("stream", false)
-            add(
-                "chat_template_kwargs",
-                JsonObject().apply { addProperty("enable_thinking", false) },
-            )
+            if (includeThinkingKwargs) {
+                add(
+                    "chat_template_kwargs",
+                    JsonObject().apply { addProperty("enable_thinking", false) },
+                )
+            }
         }
 
     internal fun parseIntentResponse(rawContent: String): InterpretedIntentResponse {
@@ -410,7 +463,62 @@ class NvidiaNimProxy(
 
     companion object {
         const val CHAT_COMPLETIONS_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+        const val GEMINI_CHAT_COMPLETIONS_URL =
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        const val OPENAI_CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions"
+        const val GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
+
         const val DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+        const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+
+        fun fromEnvironment(env: Map<String, String> = System.getenv()): NvidiaNimProxy {
+            fun clean(name: String): String? = env[name]?.trim()?.takeIf { it.isNotEmpty() }
+
+            val explicitProvider = clean("AI_PROVIDER")?.lowercase()
+            val explicitKey = clean("AI_API_KEY")
+            val explicitEndpoint = clean("AI_ENDPOINT_URL")
+            val explicitModel = clean("AI_MODEL")
+
+            val provider = when {
+                explicitProvider != null -> explicitProvider
+                clean("NVIDIA_API_KEY") != null -> "nvidia"
+                clean("GEMINI_API_KEY") != null -> "gemini"
+                clean("OPENAI_API_KEY") != null -> "openai"
+                clean("GROQ_API_KEY") != null -> "groq"
+                else -> "nvidia"
+            }
+
+            val resolvedKey = when (provider) {
+                "gemini" -> clean("GEMINI_API_KEY") ?: explicitKey
+                "openai" -> clean("OPENAI_API_KEY") ?: explicitKey
+                "groq" -> clean("GROQ_API_KEY") ?: explicitKey
+                "nvidia" -> clean("NVIDIA_API_KEY") ?: explicitKey
+                else -> explicitKey ?: clean("NVIDIA_API_KEY") ?: clean("GEMINI_API_KEY")
+            }
+
+            val resolvedEndpoint = explicitEndpoint ?: when (provider) {
+                "gemini" -> GEMINI_CHAT_COMPLETIONS_URL
+                "openai" -> OPENAI_CHAT_COMPLETIONS_URL
+                "groq" -> GROQ_CHAT_COMPLETIONS_URL
+                else -> CHAT_COMPLETIONS_URL
+            }
+
+            val resolvedModel = explicitModel ?: when (provider) {
+                "gemini" -> clean("GEMINI_MODEL") ?: DEFAULT_GEMINI_MODEL
+                "openai" -> clean("OPENAI_MODEL") ?: DEFAULT_OPENAI_MODEL
+                "groq" -> clean("GROQ_MODEL") ?: DEFAULT_GROQ_MODEL
+                else -> clean("NVIDIA_MODEL") ?: DEFAULT_MODEL
+            }
+
+            return NvidiaNimProxy(
+                apiKey = resolvedKey,
+                model = resolvedModel,
+                endpointUrl = resolvedEndpoint,
+                providerName = provider,
+            )
+        }
 
         private val ALLOWED_INTENTS = setOf(
             "OPEN_APP",

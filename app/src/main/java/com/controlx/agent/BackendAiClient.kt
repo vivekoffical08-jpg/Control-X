@@ -70,6 +70,11 @@ data class DynamicIntentPlan(
     val agentGoal: String? = null,
 )
 
+data class ChatTurn(
+    val role: String,
+    val content: String,
+)
+
 class BackendAiClient(
     private val commandApiClient: CommandApiClient? = null,
 ) : AgentBrainPort {
@@ -83,6 +88,7 @@ class BackendAiClient(
         capabilities: DeviceCapabilities,
         previousQuestion: String? = null,
         previousAnswer: String? = null,
+        conversationHistory: List<ChatTurn> = emptyList(),
     ): DynamicIntentPlan = withContext(Dispatchers.IO) {
         val api = commandApiClient
             ?: throw IllegalStateException("Backend client is unavailable.")
@@ -98,6 +104,7 @@ class BackendAiClient(
                     "command" to command,
                     "previousQuestion" to previousQuestion,
                     "previousAnswer" to previousAnswer,
+                    "conversationHistory" to conversationHistory.takeLast(8),
                     "capabilities" to capabilities,
                     "installedApps" to (if (api.inventoryUploadEnabled()) installedApps else emptyList()).filter { it.launchable }
                         .sortedByDescending { command.contains(it.label, ignoreCase = true) }.take(150).map { app ->
@@ -204,10 +211,16 @@ class BackendAiClient(
             volumePercent = json.optInt("volumePercent"),
             volumeDirection = json.optString("volumeDirection"),
             settingsTarget = json.optString("settingsTarget"),
-            answerText = json.optString("answerText"),
+            answerText = json.optString("answerText")?.let(::cleanSpokenReply),
             agentGoal = json.optString("agentGoal"),
         )
     }
+
+    private fun cleanSpokenReply(raw: String): String =
+        raw.replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .trim()
 
     internal fun parseAgentActionJson(rawJson: String): AgentAction {
         val json = runCatching {

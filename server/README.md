@@ -1,37 +1,41 @@
-# Control X Backend API & AI Proxy
+# Control X Backend API & Chatbot Proxy
 
-This backend stores command history/app inventory in MySQL and proxies all **NVIDIA NIM (Nemotron)** AI calls so `NVIDIA_API_KEY` stays strictly on the server and is never packaged in the Android APK.
+This backend stores device sessions safely and proxies all **NVIDIA NIM (Nemotron)**, **Google Gemini**, **OpenAI**, or **Groq** chatbot & action-routing calls so AI API keys stay strictly on the server and are never packaged in the Android APK.
 
-## Environment configuration
+## 1. Standalone Zero-MySQL Quick Start (Easiest for Render / Railway / Windows PC)
 
-1. Copy `.env.example` to `.env`.
-2. Set strong `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` values and your server-side `NVIDIA_API_KEY`.
-3. Optionally adjust `NVIDIA_MODEL` (defaults to `nvidia/nemotron-3-ultra-550b-a55b`), `AI_DAILY_QUOTA_PER_DEVICE` (default `150`), and `AI_BURST_PER_MINUTE` (default `20`).
-4. Start locally with Docker Compose:
+If `MYSQL_PASSWORD` is left blank (or `STORAGE_MODE=standalone`), the server boots immediately without MySQL using concurrent storage + optional JSON device persistence (`CONTROLX_DATA_DIR`):
 
+### Cloud deploy in 2 minutes (Render / Railway / Koyeb)
+1. Deploy this repository using the included [render.yaml](../render.yaml) or [Dockerfile](Dockerfile).
+2. Add **one** environment variable:
+   - `NVIDIA_API_KEY` (default `nvidia/nemotron-3-ultra-550b-a55b`), **or**
+   - `GEMINI_API_KEY` (default `gemini-2.5-flash`), **or**
+   - `OPENAI_API_KEY` (`gpt-4o-mini`) / `GROQ_API_KEY` (`llama-3.3-70b-versatile`).
+3. Copy your deployed `https://...` URL and paste it in **Control X → Setup & AI → Optional Cloud AI**.
+
+### Local Windows/Linux PC on Wi-Fi
+```powershell
+$env:NVIDIA_API_KEY="nvapi-..."   # or $env:GEMINI_API_KEY="AIza..."
+gradle -p server run
+```
+Find your PC's Wi-Fi IP (`ipconfig`, e.g., `192.168.1.10`) and enter `192.168.1.10:8080` in **Control X → Setup & AI**.
+
+## 2. Full Docker Compose + MySQL 8.4 Mode
+
+1. Copy `.env.example` to `.env`, set `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD`, and set `NVIDIA_API_KEY` or `GEMINI_API_KEY`.
+2. Start with Docker Compose:
    ```powershell
    docker compose up -d --build api mysql
    ```
 
-   Or run via Gradle:
-
-   ```powershell
-   gradle -p server run
-   ```
-
-The server listens on `CONTROLX_SERVER_PORT` / `PORT` (default `8080`) and automatically creates missing MySQL tables on startup.
-
-## Cloud deployment notes (Render / Railway / VPS)
-
-- Provide HTTPS (via Render, Railway, Reverse Proxy / Caddy / Nginx) so Android accepts requests cleanly without cleartext exceptions.
-- Set env vars `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, and `NVIDIA_API_KEY` in the cloud dashboard.
-- Pass `-PcontrolxBackendUrl=https://your-service.example.com` (or repo variable `CONTROLX_BACKEND_URL`) when building the Android APK so devices prefill your server URL automatically.
+The server listens on `CONTROLX_SERVER_PORT` / `PORT` (default `8080`) and reports `"aiConfigured"`, `"provider"`, `"model"`, and `"storage"` on `GET /health`.
 
 ## Endpoints
 
-- `GET /health` — health and AI-readiness status (no secrets exposed)
-- `POST /api/v1/devices/register` — issues a unique per-device bearer token stored hashed in MySQL
-- `POST /api/v1/assistant/interpret` — per-device bearer auth required; maps natural voice/text commands to structured dynamic Android actions using the caller's installed app list
-- `POST /api/v1/agent/plan` — per-device bearer auth required; proxies ReAct screen-control planning cleanly
-- `POST /api/v1/commands` — per-device bearer auth required; logs command history
-- `POST /api/v1/app-inventory` — per-device bearer auth required; stores latest app catalog snapshot
+- `GET /health` — health, active AI provider/model, and storage mode (`mysql` / `standalone`)
+- `POST /api/v1/devices/register` — issues a unique per-device bearer token
+- `POST /api/v1/assistant/interpret` — per-device bearer auth; supports multi-turn `conversationHistory` for chatbot Q&A and structured Android intents
+- `POST /api/v1/agent/plan` — per-device bearer auth; proxies ReAct screen-control planning
+- `POST /api/v1/commands` — per-device bearer auth; logs command history
+- `POST /api/v1/app-inventory` — per-device bearer auth; stores latest app catalog snapshot

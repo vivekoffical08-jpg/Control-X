@@ -60,6 +60,7 @@ class OverlayController(
     private var speech: AssistantSpeech? = null
     private var previousQuestion: String? = null
     private var previousAnswer: String? = null
+    private val chatHistory = mutableListOf<com.controlx.agent.ChatTurn>()
     private val sensitiveActionPolicy = SensitiveActionPolicy()
     private var pendingAgentConfirmation: CompletableDeferred<Boolean>? = null
     private var commandJob: Job? = null
@@ -276,18 +277,28 @@ class OverlayController(
 
         if (tryAppSwitch(command)) return
         val started = System.nanoTime()
-        val offlineAnswer = when (command.trim().trimEnd('?').lowercase()) {
+        val normalizedLower = com.controlx.router.OfflineCommandParser.normalizeSpokenCommand(command).lowercase()
+        if (normalizedLower in setOf("clear chat", "new conversation", "reset chat", "start fresh", "start over")) {
+            chatHistory.clear()
+            previousQuestion = null
+            previousAnswer = null
+            reply("Started a fresh conversation. What would you like to talk about?", 0, userTurn = command)
+            return
+        }
+        val offlineAnswer = when (normalizedLower) {
             "what can you do", "help me use control x" ->
-                "I can open apps, set timers, tell you the time, and draft messages. Try saying open camera or set a timer for five minutes."
+                "I can open apps, call contacts, send WhatsApp or SMS drafts, navigate in Maps, set timers, and chat with you. Connect a server URL in Setup & AI for full Cloud AI chatbot answers."
             "what time is it", "what's the time", "tell me the time", "current time" ->
                 "It's ${DateFormat.getTimeFormat(appContext).format(Date())}."
             "what's the date", "what is today's date", "today's date" ->
                 "Today is ${DateFormat.getLongDateFormat(appContext).format(Date())}."
             "what day is it" -> "It's ${DateFormat.format("EEEE", Date())}."
-            else -> null
+            else -> if (!backendAiClient.isConfigured()) {
+                com.controlx.router.OfflineChatbot.reply(command)
+            } else null
         }
         if (offlineAnswer != null) {
-            reply(offlineAnswer, 0)
+            reply(offlineAnswer, 0, userTurn = command)
             return
         }
         val result = withContext(Dispatchers.Default) {
@@ -378,6 +389,7 @@ class OverlayController(
                     ),
                     previousQuestion = previousQuestion,
                     previousAnswer = previousAnswer,
+                    conversationHistory = chatHistory.toList(),
                 )
             }
         }
@@ -394,7 +406,7 @@ class OverlayController(
             is DynamicExecutionResult.Answer -> {
                 previousQuestion = command.take(500)
                 previousAnswer = outcome.text.take(1500)
-                reply(outcome.text, elapsed)
+                reply(outcome.text, elapsed, userTurn = command)
             }
             is DynamicExecutionResult.Executed -> {
                 manager.setState(OverlayState.EXECUTING)
@@ -431,12 +443,27 @@ class OverlayController(
         }
     }
 
-    private fun reply(text: String, elapsed: Long) {
+    private fun reply(text: String, elapsed: Long, userTurn: String? = null) {
+        if (!userTurn.isNullOrBlank()) {
+            chatHistory += com.controlx.agent.ChatTurn("user", userTurn.trim().take(500))
+        }
+        chatHistory += com.controlx.agent.ChatTurn("assistant", text.trim().take(1500))
+        while (chatHistory.size > 10) {
+            chatHistory.removeAt(0)
+        }
+        val rendered = if (chatHistory.size >= 2) {
+            chatHistory.takeLast(4).joinToString("\n\n") { turn ->
+                val speaker = if (turn.role == "user") "You" else "Control X"
+                "$speaker: ${turn.content}"
+            }
+        } else {
+            text
+        }
         manager.setState(OverlayState.IDLE)
-        manager.updateTranscript(text, elapsed)
+        manager.updateTranscript(rendered, elapsed)
         val output = speech ?: AssistantSpeech(appContext).also { speech = it }
         val followUp: (() -> Unit)? = if (spokenTurn && appContext.getSharedPreferences("voice_style", Context.MODE_PRIVATE).getBoolean("follow_up", true)) {
-            { startListening(previousAnswer = text) }
+            { startListening(previousAnswer = rendered) }
         } else null
         output.speak(text, followUp)
     }
@@ -490,6 +517,7 @@ class OverlayController(
 
     private fun dismissImmediate() {
         switchingApps = false
+        chatHistory.clear()
         previousQuestion = null
         previousAnswer = null
         manager.hide()
