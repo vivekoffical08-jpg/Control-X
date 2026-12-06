@@ -411,6 +411,11 @@ Future development should proceed in this order:
 
 ## 15. Change Log
 
+### 2026-12-06 — Cloud Docker Build Isolation, Railway Config & Build Context Hardening
+
+- Isolated `server/Dockerfile` to copy only `server/` and synthesize a standalone `:server`-only Gradle configuration (`settings.gradle.kts` / `build.gradle.kts` with `-Xmx768m` and `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -Xms32m"`), preventing Android SDK/AGP plugin resolution failures and reducing container build/runtime memory usage on Railway and Render.
+- Added `railway.toml` (`DOCKERFILE` builder pointing to `server/Dockerfile` with `/health` healthcheck) and `.dockerignore` to exclude Android artifacts, `.gradle/`, `.git/`, and `.env*` secrets from cloud Docker build uploads.
+
 ### 2026-12-05 — Conversational Multi-Turn AI Chatbot & Multi-Provider Backend (Gemini / NVIDIA NIM)
 
 - Upgraded `server/` (`NvidiaNimProxy.kt`, `StorageBackends.kt`, `DeviceAuthRepository.kt`, `Server.kt`) with multi-provider routing (`GEMINI_API_KEY` for Google Gemini, `NVIDIA_API_KEY` for NVIDIA NIM, and OpenAI-compatible `AI_API_KEY`), a new multi-turn `POST /api/v1/chat` endpoint, multi-turn `history` support on `/api/v1/assistant/interpret`, `/health` provider/model metadata, standalone zero-MySQL startup (`InMemoryDeviceAuthRepository`), and `render.yaml` Docker deployment config. All AI API keys remain strictly on the backend server.
